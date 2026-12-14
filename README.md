@@ -1,42 +1,36 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# MorphFabric — 1-Cycle Phase-Morphing eFPGA & PRET Protocol Emulator
 
-- [Read the documentation for project](docs/info.md)
+**MorphFabric** is an open-source programmable protocol emulator ASIC built for the **Jane Street Protocol Emulator ASIC Competition** on the **IHP 130nm SG13CMOS5L** process via Tiny Tapeout (`8x4` tiles, `50–60 MHz` target clock, `50 MHz` conservative CI timing closure, `< 18,000` standard cells + `1` SRAM macro at `< 60%` utilization).
 
-## What is Tiny Tapeout?
+## Architectural Highlights
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+- **24-LUT4 Full-Crossbar Stratified Micro-eFPGA:** Strictly acyclic 2-level DAG (`12 × L0 LUT4` + `12 × L1 LUT4/XOR/FF`) with zero combinational feedback loops possible.
+- **1-Cycle SRAM-Backed Ping-Pong Phase-Morphing:** 1× IHP `RM_IHPSG13_1P_256x16_c2_bm_bist` macro (`4,096` bits = `4 × 1,024-bit` hardware contexts) feeding dual shadow banks (`bank_a` / `bank_b`, reset to `1024'd0` via `rst_n`) with background DMA prefetch and glitch-free 1-cycle context switching (`bank_sel <= ~bank_sel`).
+- **Hard Protocol Perimeter:** Dual 24-bit-range PRET deadline/period units with 1-cycle hardware safety watchdog (`uio_oe` tri-state), dual 1–16 bit serial TX/RX shifters with 8-deep FIFOs & consecutive-1 bit-stuffer, programmable 1–32 bit CRC/LFSR engine (`crc_width == 5'd31` enables the hardwired IEEE 802.3 CRC-32 `32'h04C11DB7` preset), and RP2350-compatible Host SPI Slave loader (`uio[7:4]`).
 
-To learn more and get started, visit https://tinytapeout.com.
+## Repository Layout
 
-## Set up your Verilog project
+- [SPEC.md](SPEC.md) — Frozen bit-exact Gate 0 architecture specification (1,024-bit context map, bus equations, SPI protocol, SRAM PDN contract).
+- [info.yaml](info.yaml) — Tiny Tapeout `8x4` CMOS5L project manifest and pinout (`50 MHz`, `tt_um_morphfabric`).
+- [src/](src/) — RTL sources (`tt_um_morphfabric.v`, `sram_bb.v`), `config.json`, and `pdn_cfg.tcl` (`ExtendPowerStripes` SRAM PDN integration).
+- [compiler/](compiler/) — `morph_pack.py` Yosys JSON → 64-word context packer, equivalence checker, and protocol Verilog examples + `pytest` suite.
+- [test/](test/) — `cocotb` testbench (`tb.v`, `test.py`, `Makefile`) and IHP SRAM behavioral models (`test/sram_model/`).
+- [scripts/gate_check.sh](scripts/gate_check.sh) — Automated Gate 0 & full verification script (hygiene, Verilator strict lint, Yosys SCC/latch check, Tiny Tapeout docs check, `cocotb`, and compiler `pytest`).
+- [docs/](docs/) — Tiny Tapeout datasheet (`docs/info.md`).
+- [reports/GATE_0_REPORT.md](reports/GATE_0_REPORT.md) — Gate 0 verification and sizing sign-off report.
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+## Quick Verification
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+```bash
+# Run complete Gate 0 local check suite (hygiene, verilator, yosys, cocotb, pytest)
+bash scripts/gate_check.sh --gate0
 
-## Enable GitHub actions to build the results page
+# Or run cocotb RTL simulation directly
+make -C test clean && make -C test
+```
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+## Current Status
 
-## Resources
-
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
-
-## What next?
-
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+- **Milestone 0 (Gate 0):** Frozen specification (`SPEC.md`), synthesizable Gate 0 SRAM smoke-test RTL (`src/tt_um_morphfabric.v`), `compiler/morph_pack.py` (24/24 unit tests passing), automated gate verifier (`scripts/gate_check.sh`), and `GATE_0_REPORT.md`. Full production MorphFabric RTL, golden model, multi-phase protocols, and formal verification follow in Milestones 1–4.

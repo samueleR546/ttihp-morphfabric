@@ -1,0 +1,42 @@
+{
+  "morph_ctrl": {
+    "next_ctx": 0,
+    "auto_prefetch": 0,
+    "tm_mode_en": 0,
+    "morph_cond": 0,
+    "preserve_state": 1,
+    "xor_src": 0,
+    "tm_period": 0
+  },
+  "pret_cfg": {
+    "pret0_period": 5,
+    "p0_prescale": 0,
+    "p0_mode": 1,
+    "p0_edge_src": 0,
+    "pret1_period": 1000,
+    "p1_prescale": 0,
+    "p1_mode": 3,
+    "p1_wd_action": 1
+  },
+  "serial_cfg": {
+    "tx_len": 8,
+    "rx_len": 8,
+    "tx_lsb": 0,
+    "rx_lsb": 0,
+    "tx_auto": 1,
+    "rx_auto": 1,
+    "stuff_en": 0,
+    "stuff_thresh": 6
+  },
+  "crc_cfg": {
+    "crc_poly": "0x1021",
+    "crc_width": 15,
+    "init_1": 1,
+    "xor_out": 0,
+    "reflect": 0,
+    "src_tx": 0,
+    "lfsr_mode": 0,
+    "sync_bypass": 2,
+    "debug_mux": 2
+  }
+}

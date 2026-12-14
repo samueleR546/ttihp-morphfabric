@@ -1,56 +1,56 @@
 # Tiny Tapeout project information
 project:
-  title:        ""      # Project title
-  author:       ""      # Your name
-  discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  ""      # One line description of what your project does
-  language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz:     0       # Clock frequency in Hz (or 0 if not applicable)
+  title:        "MorphFabric: 1-Cycle Phase-Morphing eFPGA & PRET Protocol Emulator"
+  author:       "Samuele Ravetta"
+  discord:      ""
+  description:  "24-LUT4 DAG micro-eFPGA with 1-cycle SRAM ping-pong phase-morphing, PRET deadline/watchdog timers, serial datapaths, and programmable CRC/LFSR"
+  language:     "Verilog"
+  clock_hz:     50000000
 
   # How many tiles your design occupies? A single tile is about 202x155 uM.
-  tiles: "1x1"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
+  tiles: "8x4"
 
-  # Your top module name must start with "tt_um_". Make it unique by including your github username:
-  top_module:  "tt_um_example"
+  # Your top module name must start with "tt_um_".
+  top_module:  "tt_um_morphfabric"
 
   # List your project's source files here.
   # Source files must be in ./src and you must list each source file separately, one per line.
   # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
   source_files:
-    - "project.v"
+    - "tt_um_morphfabric.v"
+    - "sram_bb.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
-# This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: ""
-  ui[1]: ""
-  ui[2]: ""
-  ui[3]: ""
-  ui[4]: ""
-  ui[5]: ""
-  ui[6]: ""
-  ui[7]: ""
+  ui[0]: "proto_in[0] / UART_RX / general input 0"
+  ui[1]: "proto_in[1] / UART_RX_ALT / general input 1"
+  ui[2]: "proto_in[2] / general input 2"
+  ui[3]: "proto_in[3] / general input 3"
+  ui[4]: "proto_in[4] / general input 4"
+  ui[5]: "proto_in[5] / general input 5"
+  ui[6]: "proto_in[6] / general input 6"
+  ui[7]: "proto_in[7] / general input 7"
 
   # Outputs
-  uo[0]: ""
-  uo[1]: ""
-  uo[2]: ""
-  uo[3]: ""
-  uo[4]: ""
-  uo[5]: ""
-  uo[6]: ""
-  uo[7]: ""
+  uo[0]: "proto_out[0] / UART_TX / dedicated output 0"
+  uo[1]: "proto_out[1] / dedicated output 1"
+  uo[2]: "host_irq (RX FIFO non-empty / event IRQ)"
+  uo[3]: "watchdog_fault (PRET1 deadline miss fault)"
+  uo[4]: "debug_mux[0]"
+  uo[5]: "debug_mux[1]"
+  uo[6]: "debug_mux[2]"
+  uo[7]: "debug_mux[3]"
 
   # Bidirectional pins
-  uio[0]: ""
-  uio[1]: ""
-  uio[2]: ""
-  uio[3]: ""
-  uio[4]: ""
-  uio[5]: ""
-  uio[6]: ""
-  uio[7]: ""
+  uio[0]: "proto_io[0] (SPI CS / I2C SCL / USB D+ / Eth TX+)"
+  uio[1]: "proto_io[1] (SPI MOSI / I2C SDA / USB D- / Eth TX-)"
+  uio[2]: "proto_io[2] (SPI MISO / Eth RX / aux IO)"
+  uio[3]: "proto_io[3] (SPI SCK / aux IO)"
+  uio[4]: "host_spi_cs_n (Host SPI Slave CS_n, active low)"
+  uio[5]: "host_spi_mosi (Host SPI Slave MOSI)"
+  uio[6]: "host_spi_miso (Host SPI Slave MISO, tri-state when CS_n=1)"
+  uio[7]: "host_spi_sclk (Host SPI Slave SCLK)"
 
 # Do not change!
 yaml_version: 6
