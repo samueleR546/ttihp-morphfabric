@@ -20,9 +20,9 @@
 
   "//": "======== IHP SRAM macro (RM_IHPSG13_1P_256x16_c2_bm_bist) ========",
 
-  "//": "Insert the Project.ExtendPowerStripes step (librelane_plugin_sram_pdn.py) after the PDN generator.",
+  "//": "Select SramClassic (librelane_plugin_sram_pdn.py) to trim SRAM Metal4 OBS column gaps at runtime and insert Project.ExtendPowerStripes after GeneratePDN.",
   "meta": {
-    "flow": "Classic",
+    "flow": "SramClassic",
     "substituting_steps": { "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes" }
   },
 

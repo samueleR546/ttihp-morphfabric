@@ -74,6 +74,7 @@ REQUIRED_FILES=(
     "src/tt_um_morphfabric.v"
     "librelane_plugin_sram_pdn.py"
     "odb_stripes.py"
+    "trim_sram_lef.py"
     "test/Makefile"
     "test/tb.v"
     "test/test.py"

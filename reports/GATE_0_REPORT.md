@@ -17,6 +17,7 @@
 | **cocotb SRAM Smoke Sim** | `make -C test clean && make -C test && python3 -m cocotb_tools.check_results test/results.xml` | `0` | **PASS** |
 | **Compiler Regression (`pytest`)** | `python3 -m pytest compiler/tests -v` | `0` | **PASS** |
 | **Zero-Trust Gate Script** | `bash scripts/gate_check.sh --gate0` | `0` | **PASS** |
+| **SRAM LEF Gap Trim (`SramClassic`)** | `trim_sram_lef.trim()` su `RM_IHPSG13_1P_256x16_c2_bm_bist.lef` (109 PIN invariati) | `0` | **PASS** |
 | **Workflow Integrity Diff** | `git diff origin/main -- .github/workflows/` | `0` | **PASS** |
 
 ---
@@ -133,13 +134,27 @@ compiler/tests/test_morph_pack.py::test_reject_unknown_ports_and_comb_rst_n PASS
 [PASS] Check 3 — Yosys Zero-Latch, Zero-Loop & Synthesis Check (0 SCCs, 0 latches)
 [PASS] Check 4 — Tiny Tapeout Docs & Manifest Check
 [PASS] Check 5 — Local cocotb RTL Simulation
-[PASS] Check 6 — Compiler Regression Tests (24 passed in 3.40s)
+[PASS] Check 6 — Compiler Regression Tests (24 passed in 3.76s)
 [INFO] Check 7 — Test-Lock Integrity skipped (--gate0 mode)
 ================================================================================
 [PASS] MorphFabric verification succeeded (--gate0)
 ```
 
-### 2.8 Integrità Workflow GitHub Actions (`git diff origin/main -- .github/workflows/`)
+### 2.8 Fix PDN / `IRDropReport` OpenROAD 26Q4 (`SramClassic` + `trim_sram_lef.py`)
+Per risolvere i falsi positivi `[PSM-0043]` / `[PSM-0069]` introdotti da OpenROAD 26Q4 (`LibreLane 3.1.0rc1` su `tt-gds-action@ttihp27a`) quando le stripe verticali `VPWR` di `Project.ExtendPowerStripes` attraversano il gap vuoto `Metal4 OBS` tra `VDD!` e `VDDARRAY!` (`y = 39.085..45.205`), `src/config.json` seleziona il flow `SramClassic` definito in `librelane_plugin_sram_pdn.py`: a runtime genera copie temporanee in `runs/wokwi/trimmed_lef/` lasciando tutti i `PIN` del PDK invariati al byte (zero file LEF modificati o committati nel repository) e applica la patch difensiva sugli escape `netgen` JSON.
+```text
+AST OK: trim_sram_lef.py
+AST OK: librelane_plugin_sram_pdn.py
+  Metal4 OBS 182.22 39.085 190.13 45.205: cut at 184.77..187.58 -> 2 piece(s)
+  Metal4 OBS 193.46 39.085 201.37 45.205: cut at 196.01..198.82 -> 2 piece(s)
+  Metal4 OBS 204.7 39.085 212.61 45.205: cut at 207.25..210.06 -> 2 piece(s)
+  Metal4 OBS 215.94 39.085 223.85 45.205: cut at 218.49..221.3 -> 2 piece(s)
+  Metal4 OBS 227.18 39.085 236.8 45.205: cut at 229.73..232.54 -> 2 piece(s)
+Verified 109 PIN sections are byte-identical.
+Verified x=71.7..74.51 gap is cleanly split (tile x=75.06..77.87).
+```
+
+### 2.9 Integrità Workflow GitHub Actions (`git diff origin/main -- .github/workflows/`)
 *(Exit code `0`, output vuoto: nessuna modifica apportata a `.github/workflows/` rispetto al repository `samueleR546/ttihp-morphfabric`.)*
 ```text
 ```
