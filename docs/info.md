@@ -35,30 +35,27 @@
 
 ## How to test
 
-### Gate 0 SRAM Smoke-Test Protocol (Current `src/tt_um_morphfabric.v`)
-During Gate 0 bring-up, `src/tt_um_morphfabric.v` implements a fully registered smoke-test controller around the hard `RM_IHPSG13_1P_256x16_c2_bm_bist` macro (`A_DLY = 1'b1`, `A_BIST_* = 0`, all functional SRAM inputs driven directly by flip-flops) to validate physical PDN integration, lint/synthesis hygiene, and simulation across all four 64-word context regions (`0x00..0x3F`, `0x40..0x7F`, `0x80..0xBF`, `0xC0..0xFF`):
+Because the on-chip `RM_IHPSG13_1P_256x16_c2_bm_bist` SRAM is volatile and clears upon power-down or Tiny Tapeout project-mux deselection, the host controller (such as the demo board's **RP2350**) initializes and operates MorphFabric via **SPI Mode 0 (`CPOL=0, CPHA=0`, MSB-first)** on `uio[7:4]`.
 
-1. **Reset & Safe Idle:** Pulse `rst_n = 0` for several `clk` cycles (`50 MHz`), then release `rst_n = 1`. All internal flip-flops reset deterministically (`uo_out = 8'h00`, `uio_out = 8'h00`, `uio_oe = 8'h00`).
-2. **Command Encoding on `ui_in[7:6]` (`cmd_q`), `ui_in[1]` (`rd_en_q`), `ui_in[0]` (`byte_sel_q`), and `uio_in[7:0]`:**
-   - `ui_in[7:6] = 2'b01`: Latch 8-bit SRAM word address `addr_reg <= uio_in`.
-   - `ui_in[7:6] = 2'b10`: Latch low data byte `wdata_lo_reg <= uio_in`.
-   - `ui_in[7:6] = 2'b11`: Write 16-bit word `{uio_in, wdata_lo_reg}` into `addr_reg` (`A_MEN = 1`, `A_WEN = 1`, `A_REN = 0`, `A_BM = 16'hFFFF`).
-   - `ui_in[7:6] = 2'b00` with `ui_in[1] = 1'b1`: Read 16-bit word from `addr_reg` (`A_MEN = 1`, `A_WEN = 0`, `A_REN = 1`) into registered `rdata_q`.
-   - `ui_in[7:6] = 2'b00` with `ui_in[1] = 1'b0`: Idle (`A_MEN = 0`, `A_WEN = 0`, `A_REN = 0`).
-   - `ui_in[0]` selects which byte of `rdata_q` appears on `uo_out` (`0` = low byte `rdata_q[7:0]`, `1` = high byte `rdata_q[15:8]`).
-3. **Run RTL & Gate Checks:** Run `bash scripts/gate_check.sh --gate0` or `cd test && make clean && make` to execute the `cocotb` tests (`test_reset_defaults` and `test_sram_context_read_write`) against the IHP SRAM behavioral model.
-
-### Full MorphFabric Host SPI Initialization (Milestone 2+ Target Protocol)
-Because the on-chip `RM_IHPSG13_1P_256x16_c2_bm_bist` SRAM is volatile and clears upon power-down or Tiny Tapeout project-mux deselection, the host MCU (such as the demo board's **RP2350**) initializes and drives the full MorphFabric architecture via **SPI Mode 0 (`CPOL=0, CPHA=0`, MSB-first)** on `uio[7:4]`:
-
-1. **Reset & Safe Idle:** Supply `50–60 MHz` `clk` with `ena = 1`, hold `CS_n` (`uio[4]`) high, and pulse `rst_n = 0` for `>= 10` clock cycles before releasing `rst_n = 1`. On reset release, `running = 0`, `uo_out[1:0] = 2'b00`, `uio_out[3:0] = 4'b0000`, and `uio_oe[3:0] = 4'b0000`.
-2. **Load Context Bitstreams (`0x01`):** Generate 64-word (1,024-bit) context images using `compiler/morph_pack.py` from Verilog LUT descriptions (with unused `OBUS` selectors defaulted to `4'd12 = 1'b0`) and write them into SRAM (`addr = {ctx_id[1:0], word_idx[5:0]}`) using SPI command `0x01` (`[0x01] [ADDR] [DATA_H] [DATA_L] ...`). Optionally verify reads with `0x02` (`[0x02] [ADDR] [DUMMY] [RDATA_H] [RDATA_L]`).
-3. **Load & Run Context 0 (`0x03` or `0x07`, `0x06`):**
-   - **One-shot boot (`0x03`):** Push initial TX words via `PUSH_TX_FIFO` (`[0x04] [TX_HI] [TX_LO]`), then send `LOAD_AND_RUN_CTX` (`[0x03] [0x00]`) to trigger the `~66`-cycle DMA prefetch of Context 0, atomically switch `bank_sel`, and set `running = 1`. Poll `READ_STATUS` (`[0x06] [0x00]`) until `dma_busy == 0 && running == 1` (`STATUS = {watchdog_fault, dma_busy, rx_empty, tx_full, bank_sel, active_ctx[1:0], running}`).
-   - **Two-step staged boot (`0x07`):** Alternatively, send `WRITE_CTRL` (`[0x07] [0x20]`) for `prefetch_trig = 1, prefetch_ctx = 0`, wait for `dma_busy == 0` via `0x06`, send `[0x07] [0x10]` (`force_morph = 1`), optionally prefetch Context 1 (`[0x07] [0x60]`), and start execution with `[0x07] [0x09]` (`wd_clr = 1, run_en = 1`).
-4. **Run a Loopback / Protocol Test (`0x04`, `0x05`, `0x08`):**
+### Host SPI Initialization Sequence
+1. **Reset & Safe Idle:** Supply a `50–60 MHz` `clk` with `ena = 1`, hold `CS_n` (`uio[4]`) high, and pulse `rst_n = 0` for `>= 10` clock cycles before releasing `rst_n = 1`. On reset release, `running = 0`, `uo_out[1:0] = 2'b00`, `uio_out[3:0] = 4'b0000`, and `uio_oe[3:0] = 4'b0000`.
+2. **Load Context Bitstreams (`0x01` / `0x02`):** Generate 64-word (`1,024`-bit) context images using `compiler/morph_pack.py` (defaulting unused `OBUS` selectors to `4'd12 = 1'b0`) and burst-write them into SRAM (`addr = {ctx_id[1:0], word_idx[5:0]}`) using SPI command `0x01` (`[0x01] [ADDR] [DATA_H] [DATA_L] ...`). Verify contents with burst readback `0x02` (`[0x02] [ADDR] [DUMMY] [RDATA_H] [RDATA_L] ...`).
+3. **Load & Start Context 0 (`0x03` or `0x07`, `0x06`):**
+   - **One-shot boot (`0x03`):** Push initial TX payload words via `PUSH_TX_FIFO` (`[0x04] [TX_HI] [TX_LO]`), then send `LOAD_AND_RUN_CTX` (`[0x03] [0x00]`) to trigger the `66`-cycle DMA prefetch of Context 0, atomically flip `bank_sel`, and assert `running = 1`. Poll `READ_STATUS` (`[0x06] [0x00]`) until `dma_busy == 0 && running == 1` (`STATUS = {watchdog_fault, dma_busy, rx_empty, tx_full, bank_sel, active_ctx[1:0], running}`).
+   - **Two-step staged boot (`0x07`):** Alternatively, send `WRITE_CTRL` (`[0x07] [0x20]`) for `prefetch_trig = 1, prefetch_ctx = 0`, poll `dma_busy == 0` via `0x06`, send `[0x07] [0x10]` (`force_morph = 1`), optionally prefetch Context 1 (`[0x07] [0x60]`), and start execution with `[0x07] [0x09]` (`wd_clr = 1, run_en = 1`).
+4. **Exchange Protocol Data (`0x04`, `0x05`, `0x08`):**
    - Push TX payload words via `PUSH_TX_FIFO` (`[0x04] [TX_HI] [TX_LO]`).
-   - Monitor `uo[2]` (`host_irq`) or `STATUS[5]` (`rx_empty == 0`), pop received words with `POP_RX_FIFO` (`[0x05] [0x00] [0x00] [0x00]`), and optionally inspect the 32-bit CRC accumulator via diagnostic command `READ_CRC_32` (`[0x08] [0x00] [0x00]*4`).
+   - Monitor `uo[2]` (`host_irq`) or `STATUS[5]` (`rx_empty == 0`), pop received words with `POP_RX_FIFO` (`[0x05] [0x00] [0x00] [0x00]`), and inspect the 32-bit CRC accumulator via diagnostic command `READ_CRC_32` (`[0x08] [0x00] [0x00]*4`).
+   - Send `[0x07] [0x02]` (`soft_rst`) to halt and reset protocol state/FIFOs/watchdog while preserving all 256 words in SRAM.
+
+### Local Verification Suite
+- Run `bash scripts/gate_check.sh --full` to execute all Zero-Trust checks:
+  - `sha256sum -c test/LOCKED_TESTS.sha256` (immutable test & golden model integrity)
+  - `verilator --lint-only -Wall` across all `src/*.v` (zero errors, zero warnings)
+  - Yosys zero-latch / zero-SCC check and `ihp-sg13cmos5l` standard-cell area mapping (`< 18,000` cells + `1` `RM_IHPSG13_1P_256x16_c2_bm_bist`)
+  - Locked `cocotb` suite (`make -C test SIM=icarus` and `make -C test SIM=verilator` with `+verilator+rand+reset+2`) covering Host SPI Loader, 1-cycle glitch-free Ping-Pong Morphing, PRET & 1-cycle Watchdog clamp, UART TX/RX, SPI Master/Slave Modes 0–3, and I2C Master open-drain/clock-stretching
+  - Cycle-by-cycle RTL vs. Python Golden Model lockstep check (`sim/rtl_lockstep_cocotb.py`) across all `examples/` protocols
+  - Compiler and Golden Model `pytest` suites (`compiler/tests/` and `sim/test_golden_protocols.py`)
 
 ## External hardware
 

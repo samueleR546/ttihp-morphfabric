@@ -9,13 +9,14 @@ Options:
   --gate0    Run Gate 0 verification checks (file structure, hygiene, Verilator
              lint, Yosys zero-latch/zero-loop synthesis, manifest/docs check,
              local cocotb RTL simulation, and compiler pytest suite).
-  --gate1    Run Gate 1 verification checks (file structure, hygiene, untouched
-             src/ lint & Yosys 0-latch/0-SCC, manifest/docs check, compiler +
-             Golden Model pytest suites, examples bitstream integrity, and
+  --gate1    Run Gate 1 verification checks (file structure, hygiene, lint &
+             Yosys 0-latch/0-SCC, manifest/docs check, compiler + Golden Model
+             pytest suites, examples bitstream integrity, and
              test/LOCKED_TESTS.sha256 integrity).
-  --full     Run all --gate1 checks plus cocotb RTL simulations under both
-             Icarus Verilog (SIM=icarus) and Verilator (SIM=verilator with
-             +verilator+rand+reset+2).
+  --full     Run all --gate1 checks plus Yosys ihp-sg13cmos5l cell-count check,
+             locked cocotb RTL simulations under both Icarus Verilog and
+             Verilator (+verilator+rand+reset+2), and cycle-by-cycle RTL vs.
+             Golden Model lockstep verification.
 EOF
 }
 
@@ -67,6 +68,14 @@ fail() {
     FAILURES=$((FAILURES + 1))
 }
 
+RTL_SOURCES=(
+    "src/morph_spi_host.v"
+    "src/morph_dma_pingpong.v"
+    "src/morph_fabric.v"
+    "src/morph_periph.v"
+    "src/tt_um_morphfabric.v"
+)
+
 echo "=== MorphFabric Verification (mode: --${MODE}, root: ${SCRIPT_DIR}) ==="
 
 # ------------------------------------------------------------------------------
@@ -81,6 +90,10 @@ REQUIRED_FILES=(
     "src/config.json"
     "src/pdn_cfg.tcl"
     "src/sram_bb.v"
+    "src/morph_spi_host.v"
+    "src/morph_dma_pingpong.v"
+    "src/morph_fabric.v"
+    "src/morph_periph.v"
     "src/tt_um_morphfabric.v"
     "librelane_plugin_sram_pdn.py"
     "odb_stripes.py"
@@ -97,6 +110,7 @@ if [[ "$MODE" == "gate1" || "$MODE" == "full" ]]; then
     REQUIRED_FILES+=(
         "sim/golden_model.py"
         "sim/test_golden_protocols.py"
+        "sim/rtl_lockstep_cocotb.py"
         "test/LOCKED_TESTS.sha256"
         "examples/uart/uart_tx.hex"
         "examples/uart/uart_rx.hex"
@@ -125,9 +139,9 @@ done
 
 if [[ -d "src" ]]; then
     hygiene_rc=0
-    hygiene_hits="$(grep -rnE 'TODO|FIXME|\binitial\b|#[0-9]' src/ 2>&1)" || hygiene_rc=$?
+    hygiene_hits="$(grep -rnE 'TODO|FIXME|\binitial\b|#[0-9]|\$display' src/ 2>&1)" || hygiene_rc=$?
     if [[ "$hygiene_rc" -eq 0 ]]; then
-        echo "  Forbidden pattern (TODO/FIXME/initial/#delay) found in src/:"
+        echo "  Forbidden pattern (TODO/FIXME/initial/#delay/\$display) found in src/:"
         printf '%s\n' "$hygiene_hits"
         check1_ok=0
     elif [[ "$hygiene_rc" -ne 1 ]]; then
@@ -184,7 +198,7 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# Check 2 — Verilator Strict Lint (-Wall, warnings are fatal by default)
+# Check 2 — Verilator Strict Lint (-Wall; warnings are fatal by default)
 # ------------------------------------------------------------------------------
 if ! command -v verilator >/dev/null 2>&1; then
     echo "  verilator not found in PATH"
@@ -194,10 +208,10 @@ elif [[ ! -f "src/tt_um_morphfabric.v" || ! -f "src/sram_bb.v" ]]; then
     fail "Check 2 — Verilator Strict Lint (-Wall)"
 else
     verilator_rc=0
-    verilator_out="$(verilator --lint-only -Wall --top-module tt_um_morphfabric -v src/sram_bb.v src/tt_um_morphfabric.v 2>&1)" || verilator_rc=$?
-    if [[ "$verilator_rc" -eq 0 ]]; then
+    verilator_out="$(verilator --lint-only -Wall --top-module tt_um_morphfabric -v src/sram_bb.v "${RTL_SOURCES[@]}" 2>&1)" || verilator_rc=$?
+    if [[ "$verilator_rc" -eq 0 ]] && ! printf '%s\n' "$verilator_out" | grep -qE '^%(Warning|Error)'; then
         vver="$(verilator --version | head -n 1)"
-        pass "Check 2 — Verilator Strict Lint (-Wall, ${vver})"
+        pass "Check 2 — Verilator Strict Lint (-Wall, 0 warnings, ${vver})"
     else
         printf '%s\n' "$verilator_out"
         fail "Check 2 — Verilator Strict Lint (-Wall)"
@@ -205,7 +219,7 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# Check 3 — Yosys Zero-Latch, Zero-Loop & Synthesis Check
+# Check 3 — Yosys Zero-Latch, Zero-Loop & ihp-sg13cmos5l Cell-Count Check
 # ------------------------------------------------------------------------------
 if ! command -v yosys >/dev/null 2>&1; then
     echo "  yosys not found in PATH"
@@ -216,19 +230,73 @@ elif [[ ! -f "src/tt_um_morphfabric.v" || ! -f "src/sram_bb.v" ]]; then
 else
     yosys_log="$TMP_DIR/yosys.log"
     yosys_rc=0
-    yosys -p "read_verilog src/tt_um_morphfabric.v src/sram_bb.v; hierarchy -check -top tt_um_morphfabric; proc; opt; check -assert; scc -expect 0; synth -top tt_um_morphfabric; stat" >"$yosys_log" 2>&1 || yosys_rc=$?
+    LIB_FILE=""
+    for cand in \
+        "/root/ihp-sg13cmos5l-lib/sg13cmos5l_stdcell_slow_1p08V_125C.lib" \
+        "${PDK_ROOT:-/nonexistent}/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/lib/sg13cmos5l_stdcell_slow_1p08V_125C.lib"; do
+        if [[ -f "$cand" ]]; then
+            LIB_FILE="$cand"
+            break
+        fi
+    done
+
+    YS_SCRIPT="read_verilog src/sram_bb.v ${RTL_SOURCES[*]}; hierarchy -check -top tt_um_morphfabric; proc; opt; check -assert; scc -expect 0; synth -top tt_um_morphfabric -flatten; scc -expect 0; stat"
+    if [[ -n "$LIB_FILE" ]]; then
+        YS_SCRIPT="read_verilog src/sram_bb.v ${RTL_SOURCES[*]}; hierarchy -check -top tt_um_morphfabric; proc; opt; check -assert; scc -expect 0; synth -top tt_um_morphfabric -flatten; dfflibmap -liberty ${LIB_FILE}; abc -D 16670 -liberty ${LIB_FILE}; opt_clean -purge; scc -expect 0; stat -liberty ${LIB_FILE}"
+    fi
+
+    yosys -p "$YS_SCRIPT" >"$yosys_log" 2>&1 || yosys_rc=$?
     if [[ "$yosys_rc" -ne 0 ]]; then
         tail -n 60 "$yosys_log" || true
-        fail "Check 3 — Yosys Zero-Latch, Zero-Loop & Synthesis Check (yosys exited $yosys_rc)"
+        fail "Check 3 — Yosys Synthesis Check (yosys exited $yosys_rc)"
     elif ! grep -q "Found and expected 0 SCCs" "$yosys_log"; then
         tail -n 60 "$yosys_log" || true
-        fail "Check 3 — Yosys Zero-Latch, Zero-Loop & Synthesis Check (missing 'Found and expected 0 SCCs')"
-    elif grep -qE '(\$dlatch|\$adlatch|\$_DLATCH_)' "$yosys_log"; then
-        echo "  Latch cell(s) detected in Yosys synthesis:"
-        grep -nE '(\$dlatch|\$adlatch|\$_DLATCH_)' "$yosys_log" || true
-        fail "Check 3 — Yosys Zero-Latch, Zero-Loop & Synthesis Check (latch detected)"
+        fail "Check 3 — Yosys Synthesis Check (missing 'Found and expected 0 SCCs')"
     else
-        pass "Check 3 — Yosys Zero-Latch, Zero-Loop & Synthesis Check (0 SCCs, 0 latches)"
+        stats_rc=0
+        stats_summary="$(python3 - "$yosys_log" "$LIB_FILE" <<'PY' 2>&1
+import re, sys
+log_text = open(sys.argv[1], "r", encoding="utf-8", errors="replace").read()
+lib_used = bool(sys.argv[2])
+
+# Extract final tt_um_morphfabric statistics block
+idx = log_text.rfind("=== tt_um_morphfabric ===")
+if idx == -1:
+    raise AssertionError("Missing '=== tt_um_morphfabric ===' stat block")
+blk = log_text[idx:]
+
+# Verify zero latch cells in the final synthesized netlist (handles Yosys 0.33 and 0.71 formats)
+latch_hits = re.findall(r"^\s*(?:\d+\s+\S+\s+(\$dlatch|\$adlatch|\$_DLATCH_|sg13cmos5l_dl\S*)|(\$dlatch|\$adlatch|\$_DLATCH_|sg13cmos5l_dl\S*)\s+\d+)\s*$", blk, re.M)
+assert not latch_hits, f"Latch cell(s) present in final netlist: {latch_hits}"
+
+m_sram = re.search(r"^\s*(\d+)\s+\S+\s+RM_IHPSG13_1P_256x16_c2_bm_bist\s*$", blk, re.M)
+if not m_sram:
+    m_sram = re.search(r"^\s*RM_IHPSG13_1P_256x16_c2_bm_bist\s+(\d+)\s*$", blk, re.M)
+assert m_sram and int(m_sram.group(1)) == 1, f"Expected 1 SRAM macro, got {m_sram.group(1) if m_sram else '0'}"
+
+m_cells = re.search(r"^\s*(\d+)\s+\S+\s+cells\s*$", blk, re.M)
+if not m_cells:
+    m_cells = re.search(r"Number of cells:\s+(\d+)", blk)
+total_cells = int(m_cells.group(1)) if m_cells else -1
+std_cells = total_cells - 1 if total_cells > 0 else -1
+
+m_area = re.search(r"Chip area for module '\\tt_um_morphfabric':\s+([0-9.]+)", blk)
+area_str = f", area={float(m_area.group(1)):.1f} um^2" if m_area else ""
+
+if lib_used:
+    assert 0 < std_cells < 18000, f"Standard-cell budget exceeded: {std_cells} >= 18000"
+    print(f"0 SCCs, 0 latches, {std_cells} std cells + 1 SRAM macro{area_str} (ihp-sg13cmos5l)")
+else:
+    print(f"0 SCCs, 0 latches, {std_cells} generic cells + 1 SRAM macro (no .lib found)")
+PY
+)" || stats_rc=$?
+        if [[ "$stats_rc" -eq 0 ]]; then
+            pass "Check 3 — Yosys Zero-Latch, Zero-Loop & Synthesis Check (${stats_summary})"
+        else
+            printf '%s\n' "$stats_summary"
+            tail -n 40 "$yosys_log" || true
+            fail "Check 3 — Yosys Synthesis Check (stats/budget failed)"
+        fi
     fi
 fi
 
@@ -280,7 +348,14 @@ assert proj.get("tiles") == "8x4", f"expected tiles == '8x4', got {proj.get('til
 assert proj.get("top_module") == "tt_um_morphfabric", (
     f"expected top_module == 'tt_um_morphfabric', got {proj.get('top_module')!r}"
 )
-expected_sources = ["tt_um_morphfabric.v", "sram_bb.v"]
+expected_sources = [
+    "tt_um_morphfabric.v",
+    "morph_spi_host.v",
+    "morph_dma_pingpong.v",
+    "morph_fabric.v",
+    "morph_periph.v",
+    "sram_bb.v",
+]
 assert proj.get("source_files") == expected_sources, (
     f"expected source_files == {expected_sources!r}, got {proj.get('source_files')!r}"
 )
@@ -305,9 +380,14 @@ fi
 # ------------------------------------------------------------------------------
 run_cocotb_sim() {
     local sim_name="$1"
-    local log_file="$TMP_DIR/cocotb_${sim_name}.log"
+    local extra_args="${2:-}"
+    local log_file="$TMP_DIR/cocotb_${sim_name}_${extra_args//[^a-zA-Z0-9]/_}.log"
     local sim_rc=0
-    (make -C test clean SIM="$sim_name" && make -C test SIM="$sim_name") >"$log_file" 2>&1 || sim_rc=$?
+    if [[ -n "$extra_args" ]]; then
+        (make -C test clean SIM="$sim_name" && PYTHONPATH="$SCRIPT_DIR" make -C test SIM="$sim_name" $extra_args) >"$log_file" 2>&1 || sim_rc=$?
+    else
+        (make -C test clean SIM="$sim_name" && make -C test SIM="$sim_name") >"$log_file" 2>&1 || sim_rc=$?
+    fi
     if [[ "$sim_rc" -ne 0 ]]; then
         tail -n 60 "$log_file" || true
         return 1
@@ -325,7 +405,7 @@ run_cocotb_sim() {
 }
 
 if [[ "$MODE" == "gate1" ]]; then
-    echo "[INFO] Check 5 — cocotb RTL Simulation skipped (--gate1 mode: src/ retains Gate 0 SRAM skeleton until Milestone 2)"
+    echo "[INFO] Check 5 — cocotb RTL Simulation skipped (--gate1 mode)"
 elif [[ "$MODE" == "gate0" ]]; then
     if ! command -v iverilog >/dev/null 2>&1 || ! command -v cocotb-config >/dev/null 2>&1; then
         fail "Check 5 — Local cocotb RTL Simulation (missing iverilog/cocotb-config)"
@@ -478,7 +558,6 @@ if [[ "$MODE" == "gate1" || "$MODE" == "full" ]]; then
             printf '%s\n' "$sha_out"
             lock_ok=0
         fi
-        # Ensure sim/golden_model.py and every non-transient file in test/ is locked
         expected_list="$TMP_DIR/expected_locked.txt"
         {
             echo "sim/golden_model.py"
@@ -506,6 +585,20 @@ if [[ "$MODE" == "gate1" || "$MODE" == "full" ]]; then
     fi
 else
     echo "[INFO] Check 8 — Test-Lock Integrity skipped (--gate0 mode)"
+fi
+
+# ------------------------------------------------------------------------------
+# Check 9 — Bit-Exact Cycle-by-Cycle RTL vs Golden Model Lockstep (--full)
+# ------------------------------------------------------------------------------
+if [[ "$MODE" == "full" ]]; then
+    if run_cocotb_sim "icarus" "COCOTB_TEST_MODULES=sim.rtl_lockstep_cocotb"; then
+        pass "Check 9 — Bit-Exact RTL vs Golden Model Lockstep (uart, spi, i2c, morph_demo)"
+    else
+        fail "Check 9 — Bit-Exact RTL vs Golden Model Lockstep"
+    fi
+    rm -rf test/sim_build test/results.xml test/*.fst test/__pycache__ sim/__pycache__
+else
+    echo "[INFO] Check 9 — RTL vs Golden Model Lockstep skipped (--${MODE} mode)"
 fi
 
 echo "================================================================================"
