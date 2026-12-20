@@ -3,14 +3,19 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/gate_check.sh [--gate0 | --full]
+Usage: scripts/gate_check.sh [--gate0 | --gate1 | --full]
 
 Options:
   --gate0    Run Gate 0 verification checks (file structure, hygiene, Verilator
              lint, Yosys zero-latch/zero-loop synthesis, manifest/docs check,
              local cocotb RTL simulation, and compiler pytest suite).
-  --full     Run all --gate0 checks plus test-lock integrity verification
-             against test/LOCKED_TESTS.sha256.
+  --gate1    Run Gate 1 verification checks (file structure, hygiene, untouched
+             src/ lint & Yosys 0-latch/0-SCC, manifest/docs check, compiler +
+             Golden Model pytest suites, examples bitstream integrity, and
+             test/LOCKED_TESTS.sha256 integrity).
+  --full     Run all --gate1 checks plus cocotb RTL simulations under both
+             Icarus Verilog (SIM=icarus) and Verilator (SIM=verilator with
+             +verilator+rand+reset+2).
 EOF
 }
 
@@ -22,6 +27,9 @@ fi
 case "$1" in
     --gate0)
         MODE="gate0"
+        ;;
+    --gate1)
+        MODE="gate1"
         ;;
     --full)
         MODE="full"
@@ -36,9 +44,11 @@ esac
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
 
-if [[ -d "/root/tt-venv/bin" ]]; then
-    export PATH="/root/tt-venv/bin:$PATH"
-fi
+for pdir in "/root/tt-venv/bin" "/usr/local/bin"; do
+    if [[ -d "$pdir" ]]; then
+        export PATH="$pdir:$PATH"
+    fi
+done
 
 TMP_DIR="$(mktemp -d)"
 cleanup() {
@@ -83,6 +93,29 @@ REQUIRED_FILES=(
     ".github/workflows/docs.yaml"
 )
 
+if [[ "$MODE" == "gate1" || "$MODE" == "full" ]]; then
+    REQUIRED_FILES+=(
+        "sim/golden_model.py"
+        "sim/test_golden_protocols.py"
+        "test/LOCKED_TESTS.sha256"
+        "examples/uart/uart_tx.hex"
+        "examples/uart/uart_rx.hex"
+        "examples/uart/uart_sram.hex"
+        "examples/uart/uart_spi_cmds.json"
+        "examples/spi/spi_master.hex"
+        "examples/spi/spi_slave.hex"
+        "examples/spi/spi_sram.hex"
+        "examples/spi/spi_spi_cmds.json"
+        "examples/i2c/i2c_master.hex"
+        "examples/i2c/i2c_sram.hex"
+        "examples/i2c/i2c_spi_cmds.json"
+        "examples/morph_demo/phase0_preamble.hex"
+        "examples/morph_demo/phase1_payload.hex"
+        "examples/morph_demo/morph_demo_sram.hex"
+        "examples/morph_demo/morph_demo_spi_cmds.json"
+    )
+fi
+
 for req_file in "${REQUIRED_FILES[@]}"; do
     if [[ ! -f "$req_file" ]]; then
         echo "  Missing required file: $req_file"
@@ -105,7 +138,7 @@ if [[ -d "src" ]]; then
 fi
 
 lut32_targets=()
-for target in "SPEC.md" "docs" "src" "info.yaml" "README.md" "compiler"; do
+for target in "SPEC.md" "docs" "src" "info.yaml" "README.md" "compiler" "sim" "examples"; do
     if [[ -e "$target" ]]; then
         lut32_targets+=("$target")
     fi
@@ -163,7 +196,8 @@ else
     verilator_rc=0
     verilator_out="$(verilator --lint-only -Wall --top-module tt_um_morphfabric -v src/sram_bb.v src/tt_um_morphfabric.v 2>&1)" || verilator_rc=$?
     if [[ "$verilator_rc" -eq 0 ]]; then
-        pass "Check 2 — Verilator Strict Lint (-Wall)"
+        vver="$(verilator --version | head -n 1)"
+        pass "Check 2 — Verilator Strict Lint (-Wall, ${vver})"
     else
         printf '%s\n' "$verilator_out"
         fail "Check 2 — Verilator Strict Lint (-Wall)"
@@ -224,7 +258,7 @@ else
             check4_ok=0
         fi
     else
-        echo "  [INFO] tt_tool.py not found at ./tt/tt_tool.py, /root/tt-support-tools/tt_tool.py, or /tmp/tt-support-tools/tt_tool.py; skipping --check-docs"
+        echo "  [INFO] tt_tool.py not found; skipping --check-docs"
     fi
 
     if [[ ! -f "info.yaml" ]]; then
@@ -269,83 +303,209 @@ fi
 # ------------------------------------------------------------------------------
 # Check 5 — Local cocotb RTL Simulation
 # ------------------------------------------------------------------------------
-if ! command -v iverilog >/dev/null 2>&1 || ! command -v cocotb-config >/dev/null 2>&1; then
-    echo "  Missing required RTL simulation tools: iverilog and/or cocotb-config"
-    fail "Check 5 — Local cocotb RTL Simulation"
-elif ! command -v make >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
-    echo "  Missing required build/verification tools: make and/or python3"
-    fail "Check 5 — Local cocotb RTL Simulation"
-elif [[ ! -f "test/Makefile" ]]; then
-    echo "  Missing test/Makefile"
-    fail "Check 5 — Local cocotb RTL Simulation"
-else
-    sim_log="$TMP_DIR/cocotb.log"
-    sim_rc=0
-    (make -C test clean && make -C test) >"$sim_log" 2>&1 || sim_rc=$?
+run_cocotb_sim() {
+    local sim_name="$1"
+    local log_file="$TMP_DIR/cocotb_${sim_name}.log"
+    local sim_rc=0
+    (make -C test clean SIM="$sim_name" && make -C test SIM="$sim_name") >"$log_file" 2>&1 || sim_rc=$?
     if [[ "$sim_rc" -ne 0 ]]; then
-        cat "$sim_log"
-        fail "Check 5 — Local cocotb RTL Simulation (make failed with exit $sim_rc)"
-    elif [[ ! -f "test/results.xml" ]]; then
-        cat "$sim_log"
-        fail "Check 5 — Local cocotb RTL Simulation (test/results.xml missing)"
-    else
-        chk_rc=0
-        chk_out="$(python3 -m cocotb_tools.check_results test/results.xml 2>&1)" || chk_rc=$?
-        if [[ "$chk_rc" -eq 0 ]]; then
-            pass "Check 5 — Local cocotb RTL Simulation"
-        else
-            cat "$sim_log"
-            printf '%s\n' "$chk_out"
-            fail "Check 5 — Local cocotb RTL Simulation (check_results failed)"
-        fi
+        tail -n 60 "$log_file" || true
+        return 1
     fi
-fi
+    if [[ ! -f "test/results.xml" ]]; then
+        tail -n 40 "$log_file" || true
+        return 1
+    fi
+    if ! python3 -m cocotb_tools.check_results test/results.xml >"$TMP_DIR/chk_${sim_name}.log" 2>&1; then
+        tail -n 40 "$log_file" || true
+        cat "$TMP_DIR/chk_${sim_name}.log" || true
+        return 1
+    fi
+    return 0
+}
 
-# ------------------------------------------------------------------------------
-# Check 6 — Compiler Regression Tests
-# ------------------------------------------------------------------------------
-if [[ -d "compiler/tests" ]]; then
-    if command -v python3 >/dev/null 2>&1 && python3 -m pytest --version >/dev/null 2>&1; then
-        pytest_rc=0
-        pytest_out="$(python3 -m pytest compiler/tests -q 2>&1)" || pytest_rc=$?
-        if [[ "$pytest_rc" -eq 0 ]]; then
-            summary_line="$(printf '%s\n' "$pytest_out" | tail -n 1)"
-            pass "Check 6 — Compiler Regression Tests (${summary_line})"
-        else
-            printf '%s\n' "$pytest_out"
-            fail "Check 6 — Compiler Regression Tests"
-        fi
+if [[ "$MODE" == "gate1" ]]; then
+    echo "[INFO] Check 5 — cocotb RTL Simulation skipped (--gate1 mode: src/ retains Gate 0 SRAM skeleton until Milestone 2)"
+elif [[ "$MODE" == "gate0" ]]; then
+    if ! command -v iverilog >/dev/null 2>&1 || ! command -v cocotb-config >/dev/null 2>&1; then
+        fail "Check 5 — Local cocotb RTL Simulation (missing iverilog/cocotb-config)"
+    elif run_cocotb_sim "icarus"; then
+        pass "Check 5 — Local cocotb RTL Simulation (icarus)"
     else
-        echo "  [INFO] pytest not available; skipping compiler/tests"
-        pass "Check 6 — Compiler Regression Tests (skipped: pytest unavailable)"
+        fail "Check 5 — Local cocotb RTL Simulation (icarus)"
     fi
 else
-    echo "  [INFO] compiler/tests not found; skipping"
-    pass "Check 6 — Compiler Regression Tests (skipped: compiler/tests absent)"
+    # --full: Run BOTH Icarus Verilog AND Verilator (+verilator+rand+reset+2)
+    sim_ok=1
+    if ! command -v iverilog >/dev/null 2>&1 || ! command -v cocotb-config >/dev/null 2>&1; then
+        echo "  Missing iverilog and/or cocotb-config"
+        sim_ok=0
+    elif ! run_cocotb_sim "icarus"; then
+        echo "  cocotb SIM=icarus failed"
+        sim_ok=0
+    fi
+    if ! command -v verilator >/dev/null 2>&1; then
+        echo "  Missing verilator"
+        sim_ok=0
+    elif ! run_cocotb_sim "verilator"; then
+        echo "  cocotb SIM=verilator (+verilator+rand+reset+2) failed"
+        sim_ok=0
+    fi
+    if [[ "$sim_ok" -eq 1 ]]; then
+        pass "Check 5 — Local cocotb RTL Simulation (icarus + verilator +verilator+rand+reset+2)"
+    else
+        fail "Check 5 — Local cocotb RTL Simulation (icarus + verilator)"
+    fi
 fi
 
 # ------------------------------------------------------------------------------
-# Check 7 — --full Mode Test-Lock Integrity
+# Check 6 — Python Verification Suites (compiler/tests + Golden Model)
 # ------------------------------------------------------------------------------
-if [[ "$MODE" == "full" ]]; then
+check6_ok=1
+if command -v python3 >/dev/null 2>&1 && python3 -m pytest --version >/dev/null 2>&1; then
+    if [[ -d "compiler/tests" ]]; then
+        comp_log="$TMP_DIR/pytest_compiler.log"
+        if python3 -m pytest compiler/tests -v >"$comp_log" 2>&1; then
+            comp_sum="$(tail -n 1 "$comp_log")"
+            pass "Check 6a — Compiler Regression Tests (${comp_sum})"
+        else
+            tail -n 40 "$comp_log" || true
+            fail "Check 6a — Compiler Regression Tests"
+            check6_ok=0
+        fi
+    fi
+
+    if [[ "$MODE" == "gate1" || "$MODE" == "full" ]]; then
+        gold_log="$TMP_DIR/pytest_golden.log"
+        if python3 -m pytest sim/test_golden_protocols.py -v >"$gold_log" 2>&1; then
+            gold_sum="$(tail -n 1 "$gold_log")"
+            pass "Check 6b — Golden Model Protocol Tests (${gold_sum})"
+        else
+            tail -n 50 "$gold_log" || true
+            fail "Check 6b — Golden Model Protocol Tests"
+            check6_ok=0
+        fi
+    fi
+else
+    echo "  pytest not found in PATH"
+    fail "Check 6 — Python Verification Suites (pytest missing)"
+    check6_ok=0
+fi
+
+# ------------------------------------------------------------------------------
+# Check 7 — Examples Bitstream Integrity (--gate1 and --full)
+# ------------------------------------------------------------------------------
+if [[ "$MODE" == "gate1" || "$MODE" == "full" ]]; then
+    ex_rc=0
+    ex_out="$(python3 - <<'PY' 2>&1
+import json
+from pathlib import Path
+
+ctx_files = [
+    "examples/uart/uart_tx",
+    "examples/uart/uart_rx",
+    "examples/spi/spi_master",
+    "examples/spi/spi_slave",
+    "examples/i2c/i2c_master",
+    "examples/morph_demo/phase0_preamble",
+    "examples/morph_demo/phase1_payload",
+]
+for stem in ctx_files:
+    hp = Path(f"{stem}.hex")
+    jp = Path(f"{stem}.json")
+    hwords = [int(ln.strip(), 16) for ln in hp.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(hwords) == 64, f"{hp}: expected 64 words, got {len(hwords)}"
+    assert all(0 <= w <= 0xFFFF for w in hwords), f"{hp}: word out of 16-bit range"
+    jobj = json.loads(jp.read_text(encoding="utf-8"))
+    assert jobj["word_count"] == 64 and jobj["words"] == hwords, f"{jp}: mismatch with {hp}"
+    assert jobj["l0_used"] <= 12 and jobj["l1_used"] <= 12, f"{jp}: LUT overflow"
+
+sram_suites = [
+    ("examples/uart/uart_sram", "examples/uart/uart_spi_cmds.json"),
+    ("examples/spi/spi_sram", "examples/spi/spi_spi_cmds.json"),
+    ("examples/i2c/i2c_sram", "examples/i2c/i2c_spi_cmds.json"),
+    ("examples/morph_demo/morph_demo_sram", "examples/morph_demo/morph_demo_spi_cmds.json"),
+]
+for stem, spi_path in sram_suites:
+    hp = Path(f"{stem}.hex")
+    jp = Path(f"{stem}.json")
+    sp = Path(spi_path)
+    hwords = [int(ln.strip(), 16) for ln in hp.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(hwords) == 256, f"{hp}: expected 256 words, got {len(hwords)}"
+    jobj = json.loads(jp.read_text(encoding="utf-8"))
+    assert jobj["word_count"] == 256 and jobj["words"] == hwords, f"{jp}: mismatch with {hp}"
+    sobj = json.loads(sp.read_text(encoding="utf-8"))
+    txs = sobj["spi_transactions"]
+    assert len(txs) == 4, f"{sp}: expected 4 burst transactions, got {len(txs)}"
+    reconstructed = []
+    for tx in txs:
+        mb = tx["mosi_bytes"]
+        assert mb[0] == 0x01 and tx["cmd"] == 0x01
+        wc = tx["word_count"]
+        assert len(mb) == 2 + 2 * wc
+        for i in range(wc):
+            reconstructed.append((mb[2 + 2 * i] << 8) | mb[3 + 2 * i])
+    assert reconstructed == hwords, f"{sp}: SPI 0x01 payload mismatch with {hp}"
+
+print("Verified 7x 64-word contexts, 4x 256-word SRAM images, and 4x SPI 0x01 bundles.")
+PY
+)" || ex_rc=$?
+    if [[ "$ex_rc" -eq 0 ]]; then
+        pass "Check 7 — Examples Bitstream Integrity (${ex_out})"
+    else
+        printf '%s\n' "$ex_out"
+        fail "Check 7 — Examples Bitstream Integrity"
+    fi
+else
+    echo "[INFO] Check 7 — Examples Bitstream Integrity skipped (--gate0 mode)"
+fi
+
+# ------------------------------------------------------------------------------
+# Check 8 — Test-Lock Integrity (`test/LOCKED_TESTS.sha256`, --gate1 and --full)
+# ------------------------------------------------------------------------------
+if [[ "$MODE" == "gate1" || "$MODE" == "full" ]]; then
     if [[ ! -f "test/LOCKED_TESTS.sha256" ]]; then
         echo "  Missing test/LOCKED_TESTS.sha256"
-        fail "Check 7 — Test-Lock Integrity"
+        fail "Check 8 — Test-Lock Integrity"
     elif ! command -v sha256sum >/dev/null 2>&1; then
         echo "  sha256sum not found in PATH"
-        fail "Check 7 — Test-Lock Integrity"
+        fail "Check 8 — Test-Lock Integrity"
     else
+        lock_ok=1
         sha_rc=0
         sha_out="$(sha256sum -c test/LOCKED_TESTS.sha256 2>&1)" || sha_rc=$?
-        if [[ "$sha_rc" -eq 0 ]]; then
-            pass "Check 7 — Test-Lock Integrity"
-        else
+        if [[ "$sha_rc" -ne 0 ]]; then
             printf '%s\n' "$sha_out"
-            fail "Check 7 — Test-Lock Integrity"
+            lock_ok=0
+        fi
+        # Ensure sim/golden_model.py and every non-transient file in test/ is locked
+        expected_list="$TMP_DIR/expected_locked.txt"
+        {
+            echo "sim/golden_model.py"
+            find test -type f \
+                ! -name 'LOCKED_TESTS.sha256' \
+                ! -name 'results.xml' \
+                ! -name '*.fst' \
+                ! -name '*.pyc' \
+                ! -path 'test/sim_build/*' \
+                ! -path 'test/__pycache__/*'
+        } | LC_ALL=C sort >"$expected_list"
+        actual_list="$TMP_DIR/actual_locked.txt"
+        awk '{print $2}' test/LOCKED_TESTS.sha256 | LC_ALL=C sort >"$actual_list"
+        if ! diff -u "$expected_list" "$actual_list" >"$TMP_DIR/lock_diff.txt"; then
+            echo "  LOCKED_TESTS.sha256 file list mismatch:"
+            cat "$TMP_DIR/lock_diff.txt"
+            lock_ok=0
+        fi
+        if [[ "$lock_ok" -eq 1 ]]; then
+            nlocked="$(wc -l <"$actual_list" | tr -d ' ')"
+            pass "Check 8 — Test-Lock Integrity (${nlocked} files verified)"
+        else
+            fail "Check 8 — Test-Lock Integrity"
         fi
     fi
 else
-    echo "[INFO] Check 7 — Test-Lock Integrity skipped (--gate0 mode)"
+    echo "[INFO] Check 8 — Test-Lock Integrity skipped (--gate0 mode)"
 fi
 
 echo "================================================================================"

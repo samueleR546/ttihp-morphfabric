@@ -871,3 +871,78 @@ def test_reject_unknown_ports_and_comb_rst_n():
     with pytest.raises(morph_pack.MorphCompileError, match="rst_n"):
         morph_pack.pack_yosys_json(comb_rst_json)
 
+
+def test_spi_write_transactions_and_cli_spi_out(tmp_path: Path):
+    """Verify build_spi_write_transactions and CLI --ctx-id / --spi-out outputs."""
+    sample_ctx = [(0xA000 + i) for i in range(64)]
+    txs_c2 = morph_pack.build_spi_write_transactions(sample_ctx, base_addr=128)
+    assert len(txs_c2) == 1
+    tx = txs_c2[0]
+    assert tx["cmd"] == 0x01
+    assert tx["start_addr"] == 128
+    assert tx["word_count"] == 64
+    assert len(tx["mosi_bytes"]) == 2 + 128
+    assert tx["mosi_bytes"][0:4] == [0x01, 0x80, 0xA0, 0x00]
+    assert tx["mosi_bytes"][-2:] == [0xA0, 0x3F]
+    assert tx["mosi_hex"].startswith("0180a000")
+
+    # Reject out-of-range transactions
+    with pytest.raises(morph_pack.MorphCompileError):
+        morph_pack.build_spi_write_transactions(sample_ctx, base_addr=200)
+
+    # Full 256-word image splits into 4x 64-word bursts
+    merged = morph_pack.merge_contexts([sample_ctx])
+    txs_all = morph_pack.build_spi_write_transactions(merged, base_addr=0, max_words_per_tx=64)
+    assert len(txs_all) == 4
+    assert [t["start_addr"] for t in txs_all] == [0, 64, 128, 192]
+
+    # Test CLI --ctx-id and --spi-out
+    out_json = tmp_path / "ctx1.json"
+    spi_json = tmp_path / "ctx1_spi.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(MORPH_PACK_PY),
+            "--verilog", str(EXAMPLES_DIR / "usb_ls_preamble.v"),
+            "--config", str(EXAMPLES_DIR / "usb_ls_preamble.cfg.json"),
+            "--ctx-id", "1",
+            "--spi-out", str(spi_json),
+            "--out", str(out_json),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    out_obj = json.loads(out_json.read_text(encoding="utf-8"))
+    assert out_obj["ctx_id"] == 1
+    assert out_obj["base_addr"] == 64
+    assert out_obj["spi_transactions"][0]["start_addr"] == 64
+    spi_obj = json.loads(spi_json.read_text(encoding="utf-8"))
+    assert spi_obj["transaction_count"] == 1
+    assert spi_obj["spi_transactions"][0]["mosi_bytes"][0:2] == [0x01, 64]
+    assert len(spi_obj["spi_transactions"][0]["mosi_bytes"]) == 2 + 128
+
+
+def test_config_overrides_w51_to_w56_and_obus_selectors():
+    """Verify optional W[51..56], obus_selectors, and l1_ff_en overrides in config JSON."""
+    yjson = _make_json_module(
+        ports={"ui_in": {"direction": "input", "bits": [2]}, "uo_out0": {"direction": "output", "bits": [2]}},
+        cells={},
+    )
+    cfg = {
+        "obus_selectors": {"uo_out1": 15, "uio_oe0": 13},
+        "l1_ff_en": 0b0000_0000_0101,
+        "words": {"55": "0xDCBA"},
+        "W56": "0x1234",
+    }
+    words = morph_pack.pack_yosys_json(yjson, config=cfg)
+    unpacked = morph_pack.unpack_context(words)
+    assert unpacked["obus_selectors"]["uo_out1"] == 15
+    assert unpacked["obus_selectors"]["uio_oe0"] == 13
+    assert unpacked["l1_ff_en"][0] == 1
+    assert unpacked["l1_ff_en"][1] == 0
+    assert unpacked["l1_ff_en"][2] == 1
+    assert words[55] == 0xDCBA
+    assert words[56] == 0x1234
+
+

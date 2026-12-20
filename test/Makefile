@@ -17,7 +17,13 @@ COMPILE_ARGS += -DFUNCTIONAL -DSIM
 ifneq ($(GATES),yes)
 
 # RTL simulation:
+ifeq ($(SIM),verilator)
+SIM_BUILD = sim_build/rtl_verilator
+COMPILE_ARGS += --timing --trace-fst --trace-structs --x-assign unique --x-initial unique -Wno-fatal
+COCOTB_PLUSARGS += +verilator+rand+reset+2
+else
 SIM_BUILD = sim_build/rtl
+endif
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
 
 else

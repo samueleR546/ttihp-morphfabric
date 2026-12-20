@@ -1090,15 +1090,22 @@ def _extract_netlist(data: Dict[str, Any], top: Optional[str] = None) -> ParsedN
 # Peripheral Config Parser (`--config`)
 # ---------------------------------------------------------------------------
 
-def _pack_config_words(config: Optional[Union[Dict[str, Any], str, Path]]) -> Tuple[Dict[int, int], int, int]:
+def _pack_config_words(
+    config: Optional[Union[Dict[str, Any], str, Path]],
+) -> Tuple[Dict[int, int], int, int, Dict[int, int], Dict[str, int], Optional[int]]:
     """Parse optional peripheral config JSON.
 
-    Returns (word_overrides: {57..63: val}, l1_xor_en_mask: 12-bit, xor_src: 0/1).
+    Returns (periph_words: {57..63: val}, l1_xor_en_mask: 12-bit, xor_src: 0/1,
+             extra_word_overrides: {51..56: val}, obus_overrides: {name: 0..15},
+             l1_ff_en_override: Optional[12-bit]).
     """
     words = dict(DEFAULT_PERIPHERAL_WORDS)
+    extra_words: Dict[int, int] = {}
+    obus_overrides: Dict[str, int] = {}
+    l1_ff_en_override: Optional[int] = None
     l1_xor_en_mask = 0
     if config is None:
-        return words, l1_xor_en_mask, 0
+        return words, l1_xor_en_mask, 0, extra_words, obus_overrides, l1_ff_en_override
 
     if isinstance(config, (str, Path)):
         with Path(config).open("r", encoding="utf-8") as fh:
@@ -1114,13 +1121,24 @@ def _pack_config_words(config: Optional[Union[Dict[str, Any], str, Path]]) -> Tu
     # Flatten optional named sections into a lookup dict
     flat: Dict[str, Any] = {}
     for k, v in cfg.items():
-        if isinstance(v, dict) and k in ("morph_ctrl", "pret0", "pret1", "pret_cfg", "serial", "serial_cfg", "crc", "crc_cfg", "words"):
+        if isinstance(v, dict) and k in ("morph_ctrl", "pret0", "pret1", "pret_cfg", "serial", "serial_cfg", "crc", "crc_cfg", "words", "obus_selectors"):
             if k == "words":
                 for wk, wv in v.items():
                     wi = int(wk)
-                    if not (57 <= wi <= 63):
-                        raise MorphCompileError(f"Config word override W[{wi}] out of peripheral range 57..63")
-                    words[wi] = _parse_int_param(wv) & 0xFFFF
+                    if 51 <= wi <= 56:
+                        extra_words[wi] = _parse_int_param(wv) & 0xFFFF
+                    elif 57 <= wi <= 63:
+                        words[wi] = _parse_int_param(wv) & 0xFFFF
+                    else:
+                        raise MorphCompileError(f"Config word override W[{wi}] out of supported range 51..63")
+            elif k == "obus_selectors":
+                for oname, osel in v.items():
+                    if oname not in OBUS_OUTPUT_NAMES:
+                        raise MorphCompileError(f"Unknown OBUS selector '{oname}'")
+                    sel_val = _parse_int_param(osel)
+                    if not (0 <= sel_val <= 15):
+                        raise MorphCompileError(f"OBUS selector '{oname}'={sel_val} out of 4-bit range [0..15]")
+                    obus_overrides[oname] = sel_val
             else:
                 flat.update(v)
         else:
@@ -1135,7 +1153,11 @@ def _pack_config_words(config: Optional[Union[Dict[str, Any], str, Path]]) -> Tu
             raise MorphCompileError(f"Config field '{name}'={val} out of {bits}-bit range [0..{max_v}]")
         return val
 
-    # Direct word aliases W57..W63
+    # Direct word aliases W51..W63
+    for widx in range(51, 57):
+        for key in (f"W{widx}", f"w{widx}", f"W[{widx}]"):
+            if key in flat:
+                extra_words[widx] = _parse_int_param(flat[key]) & 0xFFFF
     for widx in range(57, 64):
         for key in (f"W{widx}", f"w{widx}", f"W[{widx}]"):
             if key in flat:
@@ -1243,8 +1265,10 @@ def _pack_config_words(config: Optional[Union[Dict[str, Any], str, Path]]) -> Tu
 
     if "l1_xor_en" in flat:
         l1_xor_en_mask = get_field("l1_xor_en", 0, 12)
+    if "l1_ff_en" in flat:
+        l1_ff_en_override = get_field("l1_ff_en", 0, 12)
 
-    return words, l1_xor_en_mask, xor_src
+    return words, l1_xor_en_mask, xor_src, extra_words, obus_overrides, l1_ff_en_override
 
 
 # ---------------------------------------------------------------------------
@@ -1268,7 +1292,7 @@ def compile_yosys_json(
     """Compile a Yosys JSON netlist into a full CompileResult (64 words + mapping info)."""
     data = _load_yosys_json(yosys_json)
     nl = _extract_netlist(data, top=top)
-    periph_words, l1_xor_en_mask, _ = _pack_config_words(config)
+    periph_words, l1_xor_en_mask, _, extra_words, obus_overrides, l1_ff_en_override = _pack_config_words(config)
 
     # Step 1: Identify L1 slot allocations
     # Map explicit/inferred DFF slots first
@@ -1509,6 +1533,15 @@ def compile_yosys_json(
                     l1_sel[k][j] = sig_to_mbus(inp_sig)
                 l1_lut_words[k] = _expand_tt_to_4(node.truth_table, len(node.inputs))
 
+    # Apply optional explicit OBUS selector overrides from config JSON
+    for oname, osel in obus_overrides.items():
+        obus_selectors[oname] = osel
+
+    # Apply optional explicit l1_ff_en mask override from config JSON
+    if l1_ff_en_override is not None:
+        for k in range(NUM_L1):
+            l1_ff_en[k] = (l1_ff_en_override >> k) & 1
+
     # Step 5: Emit exact 64 x 16-bit context words
     words = [0] * NUM_WORDS
 
@@ -1584,6 +1617,14 @@ def compile_yosys_json(
     # W[57..63]: peripheral config
     for widx in range(57, 64):
         words[widx] = periph_words[widx] & 0xFFFF
+
+    # Optional explicit raw overrides for W[51..56] (if provided in config JSON)
+    for widx, wval in extra_words.items():
+        words[widx] = wval & 0xFFFF
+    if extra_words:
+        # Keep reported obus_selectors synchronized with overridden W[52..56]
+        dec_ov = unpack_context(words)
+        obus_selectors = dec_ov["obus_selectors"]
 
     return CompileResult(
         words=words,
@@ -2083,6 +2124,65 @@ def compile_verilog(
     return res, yjson
 
 
+def build_spi_write_transactions(
+    words: Sequence[int],
+    base_addr: int = 0,
+    max_words_per_tx: int = NUM_WORDS,
+) -> List[Dict[str, Any]]:
+    """Build ready-to-load Host SPI Mode 0 write transactions (cmd 0x01, Big-Endian).
+
+    Each transaction encodes: [0x01, start_addr, hi0, lo0, hi1, lo1, ...].
+    """
+    if not (0 <= base_addr < SRAM_WORDS):
+        raise MorphCompileError(f"base_addr={base_addr} out of SRAM range 0..{SRAM_WORDS - 1}")
+    if max_words_per_tx <= 0:
+        raise MorphCompileError(f"max_words_per_tx must be > 0, got {max_words_per_tx}")
+    if base_addr + len(words) > SRAM_WORDS:
+        raise MorphCompileError(
+            f"Transaction spans past SRAM end: base_addr={base_addr}, len={len(words)} > {SRAM_WORDS}"
+        )
+
+    txs: List[Dict[str, Any]] = []
+    offset = 0
+    total = len(words)
+    while offset < total:
+        chunk = [int(w) & 0xFFFF for w in words[offset : offset + max_words_per_tx]]
+        addr = base_addr + offset
+        mosi_bytes = [0x01, addr]
+        for w in chunk:
+            mosi_bytes.append((w >> 8) & 0xFF)
+            mosi_bytes.append(w & 0xFF)
+        txs.append(
+            {
+                "cmd": 0x01,
+                "start_addr": addr,
+                "word_count": len(chunk),
+                "mosi_bytes": mosi_bytes,
+                "mosi_hex": "".join(f"{b:02x}" for b in mosi_bytes),
+            }
+        )
+        offset += len(chunk)
+    return txs
+
+
+def format_spi_transactions_json(
+    words: Sequence[int],
+    base_addr: int = 0,
+    max_words_per_tx: int = NUM_WORDS,
+    label: str = "morphfabric",
+) -> Dict[str, Any]:
+    """Return a standalone JSON-serializable bundle of SPI 0x01 write transactions."""
+    txs = build_spi_write_transactions(words, base_addr=base_addr, max_words_per_tx=max_words_per_tx)
+    return {
+        "label": label,
+        "cmd": "0x01",
+        "base_addr": base_addr,
+        "total_words": len(words),
+        "transaction_count": len(txs),
+        "spi_transactions": txs,
+    }
+
+
 def make_default_nop_context() -> List[int]:
     """Return a safe 64-word idle context (all OBUS outputs/OE = 0 via sel=12)."""
     words = [0] * NUM_WORDS
@@ -2187,9 +2287,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Merge 1..4 context files (.hex/.mem/.json) into a 256-word SRAM image",
     )
 
-    parser.add_argument("--config", type=Path, help="Optional peripheral configuration JSON (W[57..63])")
+    parser.add_argument("--config", type=Path, help="Optional peripheral configuration JSON (W[51..63], obus_selectors)")
     parser.add_argument("--top", type=str, default=None, help="Top module name (default: auto-detect)")
     parser.add_argument("--yosys", type=Path, default=None, help="Path to yowasp-yosys executable")
+    parser.add_argument("--ctx-id", type=int, choices=(0, 1, 2, 3), default=0, help="Target SRAM context slot (0..3) for SPI 0x01 transactions")
+    parser.add_argument("--spi-out", type=Path, default=None, help="Optional output path for standalone SPI 0x01 transaction JSON")
     parser.add_argument("--out", type=Path, required=True, help="Output file (.hex, .mem, or .json)")
     parser.add_argument("--format", choices=("hex", "mem", "json"), default=None, help="Override output format")
     parser.add_argument("--vectors", type=int, default=1000, help="Equivalence simulation vector count (default: 1000)")
@@ -2224,7 +2326,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             merged: List[int] = []
             for slot in range(MAX_CONTEXTS):
                 merged.extend(ctx_list[slot] if ctx_list[slot] is not None else make_default_nop_context())
-            write_output(args.out, merged, fmt=args.format, metadata={"mode": "sram_256x16"})
+            spi_txs = build_spi_write_transactions(merged, base_addr=0, max_words_per_tx=NUM_WORDS)
+            write_output(
+                args.out,
+                merged,
+                fmt=args.format,
+                metadata={"mode": "sram_256x16", "spi_transactions": spi_txs},
+            )
+            if args.spi_out is not None:
+                args.spi_out.parent.mkdir(parents=True, exist_ok=True)
+                args.spi_out.write_text(
+                    json.dumps(
+                        format_spi_transactions_json(
+                            merged, base_addr=0, max_words_per_tx=NUM_WORDS, label=args.out.stem
+                        ),
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
             print(f"[morph_pack] Merged {len(args.merge)} context(s) -> {args.out} (256 words)")
             return 0
 
@@ -2241,8 +2361,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if not ok:
                 raise MorphCompileError("Equivalence verification FAILED against Yosys netlist!")
 
+        base_addr = args.ctx_id * NUM_WORDS
+        spi_txs = build_spi_write_transactions(result.words, base_addr=base_addr, max_words_per_tx=NUM_WORDS)
         meta = {
             "module": result.module_name,
+            "ctx_id": args.ctx_id,
+            "base_addr": base_addr,
             "l0_used": result.l0_used,
             "l1_used": result.l1_used,
             "l0_assignments": result.l0_assignments,
@@ -2250,8 +2374,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "obus_selectors": result.obus_selectors,
             "dff_slots": result.dff_slots,
             "unpacked": result.unpacked,
+            "spi_transactions": spi_txs,
         }
         write_output(args.out, result.words, fmt=args.format, metadata=meta)
+        if args.spi_out is not None:
+            args.spi_out.parent.mkdir(parents=True, exist_ok=True)
+            args.spi_out.write_text(
+                json.dumps(
+                    format_spi_transactions_json(
+                        result.words,
+                        base_addr=base_addr,
+                        max_words_per_tx=NUM_WORDS,
+                        label=result.module_name,
+                    ),
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
         print(
             f"[morph_pack] Packed '{result.module_name}': "
             f"L0={result.l0_used}/12, L1={result.l1_used}/12, "
