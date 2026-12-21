@@ -23,8 +23,7 @@ module morph_periph (
     input  wire        ctrl_fifo_clr,
     input  wire        ctrl_wd_clr,
     input  wire        running,
-    input  wire        morph_fired,
-    input  wire        preserve_state,
+    input  wire [1:0]  morph_clr_crc,
 
     // Raw protocol inputs
     input  wire [7:0]  ui_in,
@@ -711,13 +710,24 @@ module morph_periph (
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n)
-            crc_reg <= 32'd0;
+            crc_reg[15:0] <= 16'd0;
         else if (ctrl_soft_rst || ctrl_fifo_clr)
-            crc_reg <= init_1 ? width_mask : 32'd0;
-        else if (morph_fired && !preserve_state)
-            crc_reg <= sb_init_1 ? sb_mask : 32'd0;
+            crc_reg[15:0] <= init_1 ? width_mask[15:0] : 16'd0;
+        else if (morph_clr_crc[0])
+            crc_reg[15:0] <= sb_init_1 ? sb_mask[15:0] : 16'd0;
         else if (running && trig_crc_step_en)
-            crc_reg <= next_crc;
+            crc_reg[15:0] <= next_crc[15:0];
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n)
+            crc_reg[31:16] <= 16'd0;
+        else if (ctrl_soft_rst || ctrl_fifo_clr)
+            crc_reg[31:16] <= init_1 ? width_mask[31:16] : 16'd0;
+        else if (morph_clr_crc[1])
+            crc_reg[31:16] <= sb_init_1 ? sb_mask[31:16] : 16'd0;
+        else if (running && trig_crc_step_en)
+            crc_reg[31:16] <= next_crc[31:16];
     end
 
     assign crc_final = (crc_reg ^ {32{xor_out}}) & width_mask;

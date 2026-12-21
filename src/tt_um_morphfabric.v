@@ -32,7 +32,7 @@ module tt_um_morphfabric (
     input  wire       rst_n     // Active-low reset
 );
 
-    wire _unused = &{ena, uio_in[6], active_cfg[927:920], active_cfg[917:912], standby_w63[15:6], 1'b0};
+    wire _unused = &{ena, uio_in[6], active_cfg[927:920], active_cfg[918:912], standby_w63[15:6], 1'b0};
 
     // Host SPI <-> DMA / Periph wires
     wire        spi_miso_out, spi_miso_oe;
@@ -48,7 +48,9 @@ module tt_um_morphfabric (
 
     // Decoded 0x07 control pulses & status
     wire        ctrl_soft_rst, ctrl_fifo_clr, ctrl_wd_clr;
-    wire        bank_sel, running, dma_busy, morph_pending, morph_fired;
+    wire        bank_sel, running, dma_busy, morph_pending;
+    wire        morph_clr_fab;
+    wire [1:0]  morph_clr_crc;
     wire [1:0]  active_ctx;
     wire        watchdog_fault, wd_halt_req, wd_safe_morph;
 
@@ -68,8 +70,8 @@ module tt_um_morphfabric (
     wire [15:0] w62 = active_cfg[62*16 +: 16];
     wire [15:0] w63 = active_cfg[63*16 +: 16];
 
-    wire preserve_state = active_cfg[57*16 + 6];
     wire xor_src        = active_cfg[57*16 + 7];
+    wire [3:0] cfg_mreq_sel_b;
 
     // Fabric <-> Perimeter wires
     wire [7:0]  ui_in_sync;
@@ -81,7 +83,7 @@ module tt_um_morphfabric (
     wire [31:0] crc_final;
 
     wire        trig_tx_shift_en, trig_rx_shift_en, trig_rx_sample_bit, trig_crc_step_en;
-    wire        trig_pret0_sync, trig_pret1_sync, trig_morph_req, trig_fifo_evt;
+    wire        trig_pret0_sync, trig_pret1_sync, trig_morph_req_a, trig_morph_req_b, trig_fifo_evt;
 
     wire [1:0]  uo_proto_out;
     wire [3:0]  uio_proto_out, uio_proto_oe;
@@ -131,7 +133,9 @@ module tt_um_morphfabric (
         .spi_load_run_ctx (spi_load_run_ctx),
         .spi_ctrl_req     (spi_ctrl_req),
         .spi_ctrl_val     (spi_ctrl_val),
-        .trig_morph_req   (trig_morph_req),
+        .trig_morph_req_a (trig_morph_req_a),
+        .trig_morph_req_b (trig_morph_req_b),
+        .cfg_mreq_sel_b   (cfg_mreq_sel_b),
         .pret0_hit        (pret0_hit),
         .rx_word_done     (rx_word_done),
         .wd_halt_req      (wd_halt_req),
@@ -154,7 +158,8 @@ module tt_um_morphfabric (
         .running          (running),
         .dma_busy         (dma_busy),
         .morph_pending    (morph_pending),
-        .morph_fired      (morph_fired)
+        .morph_clr_fab    (morph_clr_fab),
+        .morph_clr_crc    (morph_clr_crc)
     );
 
     // 3. Hard IHP SG13CMOS5L SRAM Macro (top-level instance name "sram")
@@ -184,10 +189,10 @@ module tt_um_morphfabric (
         .rst_n              (rst_n),
         .ctrl_soft_rst      (ctrl_soft_rst),
         .running            (running),
-        .morph_fired        (morph_fired),
+        .morph_clr_l1       (morph_clr_fab),
         .watchdog_fault     (watchdog_fault),
         .cfg_fabric         (active_cfg[911:0]),
-        .preserve_state     (preserve_state),
+        .cfg_mreq_sel_b     (cfg_mreq_sel_b),
         .xor_src            (xor_src),
         .ui_in_sync         (ui_in_sync),
         .uio_in_sync        (uio_in_sync),
@@ -212,7 +217,8 @@ module tt_um_morphfabric (
         .trig_crc_step_en   (trig_crc_step_en),
         .trig_pret0_sync    (trig_pret0_sync),
         .trig_pret1_sync    (trig_pret1_sync),
-        .trig_morph_req     (trig_morph_req),
+        .trig_morph_req_a   (trig_morph_req_a),
+        .trig_morph_req_b   (trig_morph_req_b),
         .trig_fifo_evt      (trig_fifo_evt)
     );
 
@@ -224,8 +230,7 @@ module tt_um_morphfabric (
         .ctrl_fifo_clr      (ctrl_fifo_clr),
         .ctrl_wd_clr        (ctrl_wd_clr),
         .running            (running),
-        .morph_fired        (morph_fired),
-        .preserve_state     (preserve_state),
+        .morph_clr_crc      (morph_clr_crc),
         .ui_in              (ui_in),
         .uio_in_proto       (uio_in[3:0]),
         .w58                (w58),

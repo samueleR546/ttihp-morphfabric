@@ -19,12 +19,12 @@ module morph_fabric (
     input  wire         rst_n,
     input  wire         ctrl_soft_rst,
     input  wire         running,
-    input  wire         morph_fired,
+    input  wire         morph_clr_l1,
     input  wire         watchdog_fault,
 
-    // Active fabric configuration words W[0..56] + W[57][7:6]
+    // Active fabric configuration words W[0..56] + W[57][7]
     input  wire [911:0] cfg_fabric,
-    input  wire         preserve_state,
+    input  wire [3:0]   cfg_mreq_sel_b,
     input  wire         xor_src,
 
     // Peripheral status & synchronized pin inputs
@@ -57,7 +57,8 @@ module morph_fabric (
     output wire         trig_crc_step_en,
     output wire         trig_pret0_sync,
     output wire         trig_pret1_sync,
-    output wire         trig_morph_req,
+    output wire         trig_morph_req_a,
+    output wire         trig_morph_req_b,
     output wire         trig_fifo_evt
 );
 
@@ -122,7 +123,7 @@ module morph_fabric (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n)
             l1_q <= 12'd0;
-        else if (ctrl_soft_rst || (morph_fired && !preserve_state))
+        else if (ctrl_soft_rst || morph_clr_l1)
             l1_q <= 12'd0;
         else if (running)
             l1_q <= l1_post_xor;
@@ -142,14 +143,9 @@ module morph_fabric (
     } : 4'b0000;
     assign uio_proto_oe = (running && !watchdog_fault) ? raw_uio_oe : 4'b0000;
 
-    // Dedicated debug copies so top-level uio_out/uio_oe have no internal fanout taps
-    wire [3:0] dbg_raw_uio_oe = {
-        obus[w54[15:12]], obus[w54[11:8]], obus[w54[7:4]], obus[w54[3:0]]
-    };
-    assign dbg_uio_out = running ? {
-        obus[w53[15:12]], obus[w53[11:8]], obus[w53[7:4]], obus[w53[3:0]]
-    } : 4'b0000;
-    assign dbg_uio_oe = (running && !watchdog_fault) ? dbg_raw_uio_oe : 4'b0000;
+    // Debug copies tap final protocol outputs to keep l1_out fanout < 20
+    assign dbg_uio_out = uio_proto_out;
+    assign dbg_uio_oe  = uio_proto_oe;
 
     // 8 peripheral triggers (gated off when !running)
     assign trig_tx_shift_en   = running & obus[w55[3:0]];
@@ -158,7 +154,8 @@ module morph_fabric (
     assign trig_crc_step_en   = running & obus[w55[15:12]];
     assign trig_pret0_sync    = running & obus[w56[3:0]];
     assign trig_pret1_sync    = running & obus[w56[7:4]];
-    assign trig_morph_req     = running & obus[w56[11:8]];
+    assign trig_morph_req_a   = running & obus[w56[11:8]];
+    assign trig_morph_req_b   = running & obus[cfg_mreq_sel_b];
     assign trig_fifo_evt      = running & obus[w56[15:12]];
 
 endmodule

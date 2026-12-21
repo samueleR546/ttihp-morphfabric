@@ -266,3 +266,51 @@ Distinct bank_sel_wr  FFs preserved: 4 / 4
 Top FF Q fanout: 61 (u_dma_pingpong.dma_pipe_idx1[4]); bank_sel_cfg[*] <= 33 (was 1382 direct + 311 inv)
 Buffered-cap slow-corner R2R (analyze_timing.py): 13.830 ns (46 lvl) -> 11.835 ns (35 lvl)
 ```
+
+---
+
+## 5. Revisione Timing-Closure 2 (`nom_slow_1p08V_125C`, Eliminazione Daisy-Chain `morph_fired`)
+
+Dopo il secondo run CI `gds` (`50778914875` su commit `622986c`, durata 31 min):
+- **`docs`**, **`test`**, **`LVS`** (`Circuits match uniquely`), **`TrDRC`** (`0` errori), **`IllegalOverlap`** (`0`), **`IRDropReport`** (`0.179 mV` VPWR / `0.164 mV` VGND, `0.01%`), **`Hold`** (`0` violazioni tutti i corner), **`MaxCap`** (`0` violazioni tutti i corner), **`nom_fast`** (`114.05 MHz`, `0` violazioni), **`nom_typ`** (`75.28 MHz`, `0` violazioni), **`nom_slow` Reg-to-Reg** (`+6.894 ns`, `0` violazioni) e **`nom_slow` Reg-to-Out** (`+1.117 ns`, `0` violazioni) sono risultati **TUTTI VERDI**.
+- Solo **`29` violazioni `[setup in-reg]`** su `nom_slow_1p08V_125C` (`WNS = -1.771 ns`, `Fmax = 47.82 MHz`): il `100%` (`29/29`) era sul percorso `uio_in[0] -> trig_morph_req -> morph_fired -> u_dma_pingpong.bank_sel_cfg[*]/D`, dove un singolo net `morph_fired` pilotava `129` FF causando una catena lineare di 5 buffer `sg13cmos5l_buf_1` (`4.72 ns`), e `PL_RESIZER_SETUP_SLACK_MARGIN: 0.6` lasciava inattivo `ResizerTimingPostCTS` (`0` buffer di setup).
+
+### Fix Applicati (Iterazione 2 di 5, `CLOCK_PERIOD: 20` invariato)
+1. **`src/morph_dma_pingpong.v`:** aggiunte 12 repliche fisiche `(* keep = "true" *) reg [11:0] bank_sel_mfire`, doppio ingresso `trig_morph_req_a`/`trig_morph_req_b` (`cfg_mreq_sel_b` da `bank_sel_mfire[0]`), pre-fattorizzazione dei termini `morph_fire_base`/`morph_fire_req`, e **12 rami `morph_fired_grp[0..8]` + `morph_clr_fab`/`morph_clr_crc[1:0]`** non accorpabili:
+   - `morph_fired_grp[0..7]` -> `bank_sel_cfg[8*g +: 8]` (`8` FF ciascuno)
+   - `morph_fired_grp[8]` -> `bank_sel_wr[3:0]` + `bank_sel_mfire[11:0]` (`16` FF)
+   - `morph_clr_fab` -> `u_fabric.l1_q[11:0]` (`12` FF, `~preserve_state` integrato prima del bit tardivo)
+   - `morph_clr_crc[1:0]` -> `u_periph.crc_reg[31:16]` / `[15:0]` (`16` FF ciascuno)
+2. **`src/morph_fabric.v` & `src/morph_periph.v` & `src/tt_um_morphfabric.v`:** cablaggio delle porte sdoppiate, split di `crc_reg` in due metà da 16 bit, e semplificazione `dbg_uio_out`/`dbg_uio_oe` direttamente da `uio_proto_out`/`uio_proto_oe` (eliminando 8 mux `obus` 16:1 duplicati e riducendo fanout `l1_out` sotto 20).
+3. **`src/config.json` (solo riga 16):** `"PL_RESIZER_SETUP_SLACK_MARGIN": 1.5` (da `0.6`) per attivare `ResizerTimingPostCTS` prima del GRT (nessun'altra chiave aggiunta o modificata; blocco SRAM/PDN intatto).
+
+### Ultime 20 Righe Grezze Verifica Locale Post-Fix 2
+
+#### `bash scripts/gate_check.sh --full`
+```text
+=== MorphFabric Verification (mode: --full, root: /mnt/c/Users/user/Desktop/janestreetcontest) ===
+[PASS] Check 1 — File Structure & Zero-Trust Hygiene
+[PASS] Check 2 — Verilator Strict Lint (-Wall, 0 warnings, Verilator 5.036 2025-04-27 rev v5.036)
+[PASS] Check 3 — Yosys Zero-Latch, Zero-Loop & Synthesis Check (0 SCCs, 0 latches, 12091 std cells + 1 SRAM macro, area=273725.2 um^2 (ihp-sg13cmos5l))
+[PASS] Check 4 — Tiny Tapeout Docs & Manifest Check
+[PASS] Check 5 — Local cocotb RTL Simulation (icarus + verilator +verilator+rand+reset+2)
+[PASS] Check 6a — Compiler Regression Tests (============================== 26 passed in 5.77s ==============================)
+[PASS] Check 6b — Golden Model Protocol Tests (============================= 26 passed in 11.47s ==============================)
+[PASS] Check 7 — Examples Bitstream Integrity (Verified 7x 64-word contexts, 4x 256-word SRAM images, and 4x SPI 0x01 bundles.)
+[PASS] Check 8 — Test-Lock Integrity (10 files verified)
+[PASS] Check 9 — Bit-Exact RTL vs Golden Model Lockstep (uart, spi, i2c, morph_demo)
+================================================================================
+[PASS] MorphFabric verification succeeded (--full)
+```
+
+#### Preservation & Post-ABC Fanout (`mf_opt2_slow.json` + `check_opt2_fanout.py`)
+```text
+Total cells: 12092
+Total DFFs:  2771
+Distinct bank_sel_cfg   FFs preserved: 64 / 64
+Distinct bank_sel_wr    FFs preserved: 4 / 4
+Distinct bank_sel_mfire FFs preserved: 12 / 12
+bank_sel_cfg: 8 distinct en nets (sg13cmos5l_o21ai_1), TOTAL_fanout = 8 each (was 129)
+bank_sel_wr+mfire: 1 distinct en net (sg13cmos5l_o21ai_1), TOTAL_fanout = 16 (was 129)
+Shared 2-hop upstream (early FF-only): a21o_1 fo=11, nor2_1 fo=10
+```

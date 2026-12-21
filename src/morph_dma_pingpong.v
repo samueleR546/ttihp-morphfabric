@@ -30,7 +30,9 @@ module morph_dma_pingpong (
     input  wire [7:0]    spi_ctrl_val,
 
     // Fabric / peripheral morph & watchdog events
-    input  wire          trig_morph_req,
+    input  wire          trig_morph_req_a,
+    input  wire          trig_morph_req_b,
+    output wire [3:0]    cfg_mreq_sel_b,
     input  wire          pret0_hit,
     input  wire          rx_word_done,
     input  wire          wd_halt_req,
@@ -61,7 +63,8 @@ module morph_dma_pingpong (
     output reg           running,
     output reg           dma_busy,
     output reg           morph_pending,
-    output wire          morph_fired
+    output wire          morph_clr_fab,
+    output wire [1:0]    morph_clr_crc
 );
 
     // Dual 1,024-bit shadow configuration banks (deterministic reset to 0)
@@ -71,6 +74,7 @@ module morph_dma_pingpong (
     // Synthesis-preserved physical shadow-select replicas (low fanout)
     (* keep = "true" *) reg [63:0] bank_sel_cfg;
     (* keep = "true" *) reg [3:0]  bank_sel_wr;
+    (* keep = "true" *) reg [11:0] bank_sel_mfire;
 
     // Context tracking & DMA pipeline state
     reg [1:0] standby_ctx;
@@ -96,6 +100,7 @@ module morph_dma_pingpong (
         end
     endgenerate
     assign standby_w63 = bank_sel_cfg[63] ? bank_a[63*16 +: 16] : bank_b[63*16 +: 16];
+    assign cfg_mreq_sel_b = bank_sel_mfire[0] ? bank_b[56*16 + 8 +: 4] : bank_a[56*16 + 8 +: 4];
 
     // Extract W[57] Morph Control from active bank
     wire [15:0] w57           = active_cfg[57*16 +: 16];
@@ -116,15 +121,77 @@ module morph_dma_pingpong (
     wire       ctrl_prefetch_trig = spi_ctrl_req & spi_ctrl_val[5];
     wire [1:0] ctrl_prefetch_ctx  = spi_ctrl_val[7:6];
 
-    // Morph condition evaluation
-    wire morph_req_rise = running & trig_morph_req & ~prev_morph_req;
-    wire morph_cond_hit = tm_mode_en ? (running & (tm_cnt == tm_period)) :
-                          ((morph_cond == 2'b01) ? morph_req_rise :
-                          ((morph_cond == 2'b10) ? (running & pret0_hit) :
-                          ((morph_cond == 2'b11) ? (running & rx_word_done) : 1'b0)));
+    // Morph condition evaluation (factored early FF-only terms)
+    wire morph_early_hit  = tm_mode_en ? (running & (tm_cnt == tm_period)) :
+                            ((morph_cond == 2'b10) ? (running & pret0_hit) :
+                            ((morph_cond == 2'b11) ? (running & rx_word_done) : 1'b0));
+    wire morph_early_trig = ctrl_force_morph | morph_pending | wd_safe_morph | morph_early_hit;
+    wire morph_req_gate   = (~tm_mode_en) & (morph_cond == 2'b01) & running & (~prev_morph_req);
+    wire any_morph_trig   = morph_early_trig | (morph_req_gate & trig_morph_req_a);
 
-    wire any_morph_trig = ctrl_force_morph | morph_pending | morph_cond_hit | wd_safe_morph;
-    assign morph_fired  = (~ctrl_soft_rst) & any_morph_trig & (~dma_busy);
+    wire morph_can_fire   = (~ctrl_soft_rst) & (~dma_busy);
+    wire morph_fire_base  = morph_can_fire & morph_early_trig;
+    wire morph_fire_req   = morph_can_fire & morph_req_gate;
+    wire morph_fired      = morph_fire_base | (morph_fire_req & trig_morph_req_a);
+
+    // 12 structurally distinct, unmergeable morph_fired / morph_clr branches
+    // parameterized by physical bank_sel_mfire[g] replicas (max fanout <= 16 FFs)
+    wire [8:0] morph_fired_grp;
+    wire [2:0] morph_clr_grp;
+
+    genvar gm;
+    generate
+        for (gm = 0; gm < 12; gm = gm + 1) begin : g_mfire
+            wire       trig_req_g   = (gm < 6) ? trig_morph_req_a : trig_morph_req_b;
+            wire [2:0] w57_sel_g    = bank_sel_mfire[gm] ? bank_b[57*16 + 3 +: 3] : bank_a[57*16 + 3 +: 3];
+            wire       tm_mode_g    = w57_sel_g[0];
+            wire [1:0] morph_cond_g = w57_sel_g[2:1];
+
+            wire early_hit_g  = tm_mode_g ? (running & (tm_cnt == tm_period)) :
+                                ((morph_cond_g == 2'b10) ? (running & pret0_hit) :
+                                ((morph_cond_g == 2'b11) ? (running & rx_word_done) : 1'b0));
+            wire early_trig_g = ctrl_force_morph | morph_pending | wd_safe_morph | early_hit_g;
+            wire req_gate_g   = (~tm_mode_g) & (morph_cond_g == 2'b01) & running & (~prev_morph_req);
+            wire fire_base_g  = morph_can_fire & early_trig_g;
+            wire fire_req_g   = morph_can_fire & req_gate_g;
+
+            if (gm < 9) begin : g_fire_grp
+                assign morph_fired_grp[gm] = fire_base_g | (fire_req_g & trig_req_g);
+            end else begin : g_clr_grp
+                wire preserve_g = bank_sel_mfire[gm] ? bank_b[57*16 + 6] : bank_a[57*16 + 6];
+                wire clr_base_g = (~preserve_g) & fire_base_g;
+                wire clr_req_g  = (~preserve_g) & fire_req_g;
+                assign morph_clr_grp[gm - 9] = clr_base_g | (clr_req_g & trig_req_g);
+            end
+        end
+    endgenerate
+
+    assign morph_clr_fab = morph_clr_grp[0];
+    assign morph_clr_crc = morph_clr_grp[2:1];
+
+    // Replicated shadow-select registers (8 FFs per morph_fired_grp[0..7])
+    genvar gc;
+    generate
+        for (gc = 0; gc < 8; gc = gc + 1) begin : g_bank_sel_cfg_grp
+            always @(posedge clk or negedge rst_n) begin
+                if (!rst_n)
+                    bank_sel_cfg[8*gc +: 8] <= 8'd0;
+                else if (morph_fired_grp[gc])
+                    bank_sel_cfg[8*gc +: 8] <= ~bank_sel_cfg[8*gc +: 8];
+            end
+        end
+    endgenerate
+
+    // Write-select & morph-fire replica registers (16 FFs on morph_fired_grp[8])
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            bank_sel_wr    <= 4'd0;
+            bank_sel_mfire <= 12'd0;
+        end else if (morph_fired_grp[8]) begin
+            bank_sel_wr    <= ~bank_sel_wr;
+            bank_sel_mfire <= ~bank_sel_mfire;
+        end
+    end
 
     // Factored one-hot write enable for standby shadow bank capture
     wire [63:0] dma_wr_oh = (64'd1 << dma_pipe_idx1);
@@ -149,8 +216,6 @@ module morph_dma_pingpong (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             bank_sel        <= 1'b0;
-            bank_sel_cfg    <= 64'd0;
-            bank_sel_wr     <= 4'd0;
             active_ctx      <= 2'd0;
             standby_ctx     <= 2'd0;
             running         <= 1'b0;
@@ -179,7 +244,7 @@ module morph_dma_pingpong (
         end else begin
             // Default single-cycle signals
             just_morphed   <= 1'b0;
-            prev_morph_req <= trig_morph_req;
+            prev_morph_req <= trig_morph_req_a;
 
             // 2-stage SRAM read pipeline advance
             dma_pipe_v1   <= dma_pipe_v0;
@@ -278,8 +343,6 @@ module morph_dma_pingpong (
                     morph_pending <= 1'b1;
                 end else if (morph_fired) begin
                     bank_sel      <= ~bank_sel;
-                    bank_sel_cfg  <= ~bank_sel_cfg;
-                    bank_sel_wr   <= ~bank_sel_wr;
                     active_ctx    <= standby_ctx;
                     standby_ctx   <= active_ctx;
                     morph_pending <= 1'b0;
