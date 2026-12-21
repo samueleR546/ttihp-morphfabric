@@ -47,6 +47,8 @@ module morph_fabric (
     output wire [1:0]   uo_proto_out,
     output wire [3:0]   uio_proto_out,
     output wire [3:0]   uio_proto_oe,
+    output wire [3:0]   dbg_uio_out,
+    output wire [3:0]   dbg_uio_oe,
 
     // 8 peripheral triggers (gated off when !running)
     output wire         trig_tx_shift_en,
@@ -139,6 +141,15 @@ module morph_fabric (
         obus[w53[15:12]], obus[w53[11:8]], obus[w53[7:4]], obus[w53[3:0]]
     } : 4'b0000;
     assign uio_proto_oe = (running && !watchdog_fault) ? raw_uio_oe : 4'b0000;
+
+    // Dedicated debug copies so top-level uio_out/uio_oe have no internal fanout taps
+    wire [3:0] dbg_raw_uio_oe = {
+        obus[w54[15:12]], obus[w54[11:8]], obus[w54[7:4]], obus[w54[3:0]]
+    };
+    assign dbg_uio_out = running ? {
+        obus[w53[15:12]], obus[w53[11:8]], obus[w53[7:4]], obus[w53[3:0]]
+    } : 4'b0000;
+    assign dbg_uio_oe = (running && !watchdog_fault) ? dbg_raw_uio_oe : 4'b0000;
 
     // 8 peripheral triggers (gated off when !running)
     assign trig_tx_shift_en   = running & obus[w55[3:0]];

@@ -74,6 +74,162 @@ module morph_periph (
 );
 
     // ------------------------------------------------------------------
+    // 0. Constant Lookup Functions (eliminate dynamic barrel shifters)
+    // ------------------------------------------------------------------
+    function [14:0] presc_mask15;
+        input [3:0] ps;
+        begin
+            case (ps)
+                4'd0:    presc_mask15 = 15'h0000;
+                4'd1:    presc_mask15 = 15'h0001;
+                4'd2:    presc_mask15 = 15'h0003;
+                4'd3:    presc_mask15 = 15'h0007;
+                4'd4:    presc_mask15 = 15'h000F;
+                4'd5:    presc_mask15 = 15'h001F;
+                4'd6:    presc_mask15 = 15'h003F;
+                4'd7:    presc_mask15 = 15'h007F;
+                4'd8:    presc_mask15 = 15'h00FF;
+                4'd9:    presc_mask15 = 15'h01FF;
+                4'd10:   presc_mask15 = 15'h03FF;
+                4'd11:   presc_mask15 = 15'h07FF;
+                4'd12:   presc_mask15 = 15'h0FFF;
+                4'd13:   presc_mask15 = 15'h1FFF;
+                4'd14:   presc_mask15 = 15'h3FFF;
+                default: presc_mask15 = 15'h7FFF;
+            endcase
+        end
+    endfunction
+
+    function [15:0] len_mask16;
+        input [3:0] len_m1;
+        begin
+            case (len_m1)
+                4'd0:    len_mask16 = 16'h0001;
+                4'd1:    len_mask16 = 16'h0003;
+                4'd2:    len_mask16 = 16'h0007;
+                4'd3:    len_mask16 = 16'h000F;
+                4'd4:    len_mask16 = 16'h001F;
+                4'd5:    len_mask16 = 16'h003F;
+                4'd6:    len_mask16 = 16'h007F;
+                4'd7:    len_mask16 = 16'h00FF;
+                4'd8:    len_mask16 = 16'h01FF;
+                4'd9:    len_mask16 = 16'h03FF;
+                4'd10:   len_mask16 = 16'h07FF;
+                4'd11:   len_mask16 = 16'h0FFF;
+                4'd12:   len_mask16 = 16'h1FFF;
+                4'd13:   len_mask16 = 16'h3FFF;
+                4'd14:   len_mask16 = 16'h7FFF;
+                default: len_mask16 = 16'hFFFF;
+            endcase
+        end
+    endfunction
+
+    function [15:0] len_onehot16;
+        input [3:0] len_m1;
+        begin
+            case (len_m1)
+                4'd0:    len_onehot16 = 16'h0001;
+                4'd1:    len_onehot16 = 16'h0002;
+                4'd2:    len_onehot16 = 16'h0004;
+                4'd3:    len_onehot16 = 16'h0008;
+                4'd4:    len_onehot16 = 16'h0010;
+                4'd5:    len_onehot16 = 16'h0020;
+                4'd6:    len_onehot16 = 16'h0040;
+                4'd7:    len_onehot16 = 16'h0080;
+                4'd8:    len_onehot16 = 16'h0100;
+                4'd9:    len_onehot16 = 16'h0200;
+                4'd10:   len_onehot16 = 16'h0400;
+                4'd11:   len_onehot16 = 16'h0800;
+                4'd12:   len_onehot16 = 16'h1000;
+                4'd13:   len_onehot16 = 16'h2000;
+                4'd14:   len_onehot16 = 16'h4000;
+                default: len_onehot16 = 16'h8000;
+            endcase
+        end
+    endfunction
+
+    function [31:0] crc_mask32;
+        input [4:0] w;
+        begin
+            case (w)
+                5'd0:    crc_mask32 = 32'h00000001;
+                5'd1:    crc_mask32 = 32'h00000003;
+                5'd2:    crc_mask32 = 32'h00000007;
+                5'd3:    crc_mask32 = 32'h0000000F;
+                5'd4:    crc_mask32 = 32'h0000001F;
+                5'd5:    crc_mask32 = 32'h0000003F;
+                5'd6:    crc_mask32 = 32'h0000007F;
+                5'd7:    crc_mask32 = 32'h000000FF;
+                5'd8:    crc_mask32 = 32'h000001FF;
+                5'd9:    crc_mask32 = 32'h000003FF;
+                5'd10:   crc_mask32 = 32'h000007FF;
+                5'd11:   crc_mask32 = 32'h00000FFF;
+                5'd12:   crc_mask32 = 32'h00001FFF;
+                5'd13:   crc_mask32 = 32'h00003FFF;
+                5'd14:   crc_mask32 = 32'h00007FFF;
+                5'd15:   crc_mask32 = 32'h0000FFFF;
+                5'd16:   crc_mask32 = 32'h0001FFFF;
+                5'd17:   crc_mask32 = 32'h0003FFFF;
+                5'd18:   crc_mask32 = 32'h0007FFFF;
+                5'd19:   crc_mask32 = 32'h000FFFFF;
+                5'd20:   crc_mask32 = 32'h001FFFFF;
+                5'd21:   crc_mask32 = 32'h003FFFFF;
+                5'd22:   crc_mask32 = 32'h007FFFFF;
+                5'd23:   crc_mask32 = 32'h00FFFFFF;
+                5'd24:   crc_mask32 = 32'h01FFFFFF;
+                5'd25:   crc_mask32 = 32'h03FFFFFF;
+                5'd26:   crc_mask32 = 32'h07FFFFFF;
+                5'd27:   crc_mask32 = 32'h0FFFFFFF;
+                5'd28:   crc_mask32 = 32'h1FFFFFFF;
+                5'd29:   crc_mask32 = 32'h3FFFFFFF;
+                5'd30:   crc_mask32 = 32'h7FFFFFFF;
+                default: crc_mask32 = 32'hFFFFFFFF;
+            endcase
+        end
+    endfunction
+
+    function [31:0] shift_poly_rev;
+        input [31:0] pr;
+        input [4:0]  w;
+        begin
+            case (w)
+                5'd0:    shift_poly_rev = {31'd0, pr[31]};
+                5'd1:    shift_poly_rev = {30'd0, pr[31:30]};
+                5'd2:    shift_poly_rev = {29'd0, pr[31:29]};
+                5'd3:    shift_poly_rev = {28'd0, pr[31:28]};
+                5'd4:    shift_poly_rev = {27'd0, pr[31:27]};
+                5'd5:    shift_poly_rev = {26'd0, pr[31:26]};
+                5'd6:    shift_poly_rev = {25'd0, pr[31:25]};
+                5'd7:    shift_poly_rev = {24'd0, pr[31:24]};
+                5'd8:    shift_poly_rev = {23'd0, pr[31:23]};
+                5'd9:    shift_poly_rev = {22'd0, pr[31:22]};
+                5'd10:   shift_poly_rev = {21'd0, pr[31:21]};
+                5'd11:   shift_poly_rev = {20'd0, pr[31:20]};
+                5'd12:   shift_poly_rev = {19'd0, pr[31:19]};
+                5'd13:   shift_poly_rev = {18'd0, pr[31:18]};
+                5'd14:   shift_poly_rev = {17'd0, pr[31:17]};
+                5'd15:   shift_poly_rev = {16'd0, pr[31:16]};
+                5'd16:   shift_poly_rev = {15'd0, pr[31:15]};
+                5'd17:   shift_poly_rev = {14'd0, pr[31:14]};
+                5'd18:   shift_poly_rev = {13'd0, pr[31:13]};
+                5'd19:   shift_poly_rev = {12'd0, pr[31:12]};
+                5'd20:   shift_poly_rev = {11'd0, pr[31:11]};
+                5'd21:   shift_poly_rev = {10'd0, pr[31:10]};
+                5'd22:   shift_poly_rev = {9'd0,  pr[31:9]};
+                5'd23:   shift_poly_rev = {8'd0,  pr[31:8]};
+                5'd24:   shift_poly_rev = {7'd0,  pr[31:7]};
+                5'd25:   shift_poly_rev = {6'd0,  pr[31:6]};
+                5'd26:   shift_poly_rev = {5'd0,  pr[31:5]};
+                5'd27:   shift_poly_rev = {4'd0,  pr[31:4]};
+                5'd28:   shift_poly_rev = {3'd0,  pr[31:3]};
+                5'd29:   shift_poly_rev = {2'd0,  pr[31:2]};
+                5'd30:   shift_poly_rev = {1'd0,  pr[31:1]};
+                default: shift_poly_rev = pr;
+            endcase
+        end
+    endfunction
+
+    // ------------------------------------------------------------------
     // 1. Decode Configuration Words W[58..63]
     // ------------------------------------------------------------------
     wire [15:0] pret0_period = w58;
@@ -144,17 +300,16 @@ module morph_periph (
     reg [15:0] pret1_cnt;
     reg        pret1_armed;
 
-    wire [15:0] p0_presc_limit = (16'd1 << p0_prescale) - 16'd1;
-    wire        p0_presc_tick  = ({1'b0, pret0_presc_cnt} == p0_presc_limit);
+    wire [14:0] p0_presc_limit = presc_mask15(p0_prescale);
+    wire        p0_presc_tick  = (pret0_presc_cnt == p0_presc_limit);
     wire        p0_run_gate    = running & (p0_mode != 2'b00) & ((p0_mode != 2'b10) | pret0_armed);
-    wire [16:0] p0_half_thresh = ({1'b0, pret0_period} + 17'd1) >> 1;
 
     assign pret0_hit  = p0_run_gate & p0_presc_tick & (pret0_cnt == pret0_period);
     assign pret0_half = (p0_mode != 2'b00) & ((p0_mode != 2'b10) | pret0_armed) &
-                        ({1'b0, pret0_cnt} >= p0_half_thresh);
+                        ({pret0_cnt, 1'b1} > {1'b0, pret0_period});
 
-    wire [15:0] p1_presc_limit = (16'd1 << p1_prescale) - 16'd1;
-    wire        p1_presc_tick  = ({1'b0, pret1_presc_cnt} == p1_presc_limit);
+    wire [14:0] p1_presc_limit = presc_mask15(p1_prescale);
+    wire        p1_presc_tick  = (pret1_presc_cnt == p1_presc_limit);
     wire        p1_run_gate    = running & (p1_mode != 2'b00) & ((p1_mode != 2'b10) | pret1_armed);
 
     assign pret1_hit = p1_run_gate & p1_presc_tick & (pret1_cnt == pret1_period);
@@ -347,9 +502,10 @@ module morph_periph (
     assign stuff_hit  = tx_stuff_now | rx_stuff_now;
     assign tx_bit_out = tx_stuff_now ? 1'b0 : tx_raw_bit;
 
-    // Masked RX word insertion
-    wire [15:0] rx_mask      = 16'hFFFF >> (4'd15 - rx_len_m1);
-    wire [15:0] rx_next_lsb  = ((rx_shifter >> 1) | ({15'd0, trig_rx_sample_bit} << rx_len_m1)) & rx_mask;
+    // Masked RX word insertion (pre-decoded mask & MSB position)
+    wire [15:0] rx_mask      = len_mask16(rx_len_m1);
+    wire [15:0] rx_msb_pos   = len_onehot16(rx_len_m1);
+    wire [15:0] rx_next_lsb  = ({1'b0, rx_shifter[15:1]} | (trig_rx_sample_bit ? rx_msb_pos : 16'd0)) & rx_mask;
     wire [15:0] rx_next_msb  = {rx_shifter[14:0], trig_rx_sample_bit} & rx_mask;
     wire [15:0] rx_next_word = rx_lsb ? rx_next_lsb : rx_next_msb;
 
@@ -528,8 +684,8 @@ module morph_periph (
     wire [31:0] poly_eff = is_crc32_std ? 32'h04C11DB7 :
                            (is_crc32c   ? 32'h1EDC6F41 : {16'h0000, w62});
 
-    wire [31:0] width_mask = 32'hFFFFFFFF >> (5'd31 - crc_width);
-    wire [31:0] sb_mask    = 32'hFFFFFFFF >> (5'd31 - sb_crc_width);
+    wire [31:0] width_mask = crc_mask32(crc_width);
+    wire [31:0] sb_mask    = crc_mask32(sb_crc_width);
 
     // Bit-reversed polynomial over (crc_width + 1) bits for reflect==1
     wire [31:0] poly_rev_full;
@@ -539,14 +695,19 @@ module morph_periph (
             assign poly_rev_full[b] = poly_eff[31 - b];
         end
     endgenerate
-    wire [31:0] poly_rev = poly_rev_full >> (5'd31 - crc_width);
+    wire [31:0] poly_rev = shift_poly_rev(poly_rev_full, crc_width);
 
-    wire        crc_data_bit = lfsr_mode ? 1'b0 : (src_tx ? tx_bit_out : trig_rx_sample_bit);
-    wire        fb_msb       = crc_reg[crc_width] ^ crc_data_bit;
-    wire        fb_lsb       = crc_reg[0] ^ crc_data_bit;
-    wire [31:0] next_msb     = ({crc_reg[30:0], 1'b0} ^ (fb_msb ? poly_eff : 32'd0)) & width_mask;
-    wire [31:0] next_lsb     = ({1'b0, crc_reg[31:1]} ^ (fb_lsb ? poly_rev : 32'd0)) & width_mask;
-    wire [31:0] next_crc     = reflect ? next_lsb : next_msb;
+    // Late-arrival factored next-CRC: precompute data=0 and data=1 candidates
+    wire        crc_top_bit = crc_reg[crc_width];
+    wire [31:0] next_msb_d0 = ({crc_reg[30:0], 1'b0} ^ (crc_top_bit ? poly_eff : 32'd0)) & width_mask;
+    wire [31:0] next_msb_d1 = ({crc_reg[30:0], 1'b0} ^ ((~crc_top_bit) ? poly_eff : 32'd0)) & width_mask;
+    wire [31:0] next_lsb_d0 = ({1'b0, crc_reg[31:1]} ^ (crc_reg[0] ? poly_rev : 32'd0)) & width_mask;
+    wire [31:0] next_lsb_d1 = ({1'b0, crc_reg[31:1]} ^ ((~crc_reg[0]) ? poly_rev : 32'd0)) & width_mask;
+    wire [31:0] next_crc_d0 = reflect ? next_lsb_d0 : next_msb_d0;
+    wire [31:0] next_crc_d1 = reflect ? next_lsb_d1 : next_msb_d1;
+
+    wire        crc_data_bit = (~lfsr_mode) & (src_tx ? tx_bit_out : trig_rx_sample_bit);
+    wire [31:0] next_crc     = crc_data_bit ? next_crc_d1 : next_crc_d0;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n)

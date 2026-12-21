@@ -1,13 +1,19 @@
 {
   "//": "MorphFabric LibreLane configuration for Tiny Tapeout IHP SG13CMOS5L (8x4 tiles + 1x RM_IHPSG13_1P_256x16 SRAM)",
 
-  "//": "PL_TARGET_DENSITY_PCT - Adjust if global placement fails; 60 is baseline for 8x4 + SRAM.",
-  "PL_TARGET_DENSITY_PCT": 60,
+  "//": "PL_TARGET_DENSITY_PCT & timing-driven placement - spread ~32% stdcells across 8x4 die to eliminate Metal3 congestion",
+  "PL_TARGET_DENSITY_PCT": 48,
+  "PL_TIMING_DRIVEN": true,
+  "GRT_ADJUSTMENT": 0.2,
+  "MAX_FANOUT_CONSTRAINT": 20,
+  "DESIGN_REPAIR_MAX_SLEW_PCT": 30,
+  "DESIGN_REPAIR_MAX_CAP_PCT": 30,
 
   "//": "CLOCK_PERIOD - 20 ns corresponds to 50 MHz conservative CI closure within the 50-60 MHz target.",
   "CLOCK_PERIOD": 20,
 
-  "//": "Hold slack margin",
+  "//": "Setup and Hold slack margins",
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 0.6,
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
 

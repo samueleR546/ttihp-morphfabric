@@ -68,6 +68,10 @@ module morph_dma_pingpong (
     reg [1023:0] bank_a;
     reg [1023:0] bank_b;
 
+    // Synthesis-preserved physical shadow-select replicas (low fanout)
+    (* keep = "true" *) reg [63:0] bank_sel_cfg;
+    (* keep = "true" *) reg [3:0]  bank_sel_wr;
+
     // Context tracking & DMA pipeline state
     reg [1:0] standby_ctx;
     reg       just_morphed;
@@ -84,9 +88,14 @@ module morph_dma_pingpong (
     reg [7:0] tm_cnt;
     reg       prev_morph_req;
 
-    // Active & standby configuration views
-    assign active_cfg  = bank_sel ? bank_b : bank_a;
-    assign standby_w63 = bank_sel ? bank_a[63*16 +: 16] : bank_b[63*16 +: 16];
+    // Active & standby configuration views (per-word replicated select: fanout 16)
+    genvar gw;
+    generate
+        for (gw = 0; gw < 64; gw = gw + 1) begin : g_active_cfg_mux
+            assign active_cfg[16*gw +: 16] = bank_sel_cfg[gw] ? bank_b[16*gw +: 16] : bank_a[16*gw +: 16];
+        end
+    endgenerate
+    assign standby_w63 = bank_sel_cfg[63] ? bank_a[63*16 +: 16] : bank_b[63*16 +: 16];
 
     // Extract W[57] Morph Control from active bank
     wire [15:0] w57           = active_cfg[57*16 +: 16];
@@ -128,7 +137,7 @@ module morph_dma_pingpong (
         end else if (dma_pipe_v1) begin
             for (wi = 0; wi < 64; wi = wi + 1) begin
                 if (dma_wr_oh[wi]) begin
-                    if (bank_sel)
+                    if (bank_sel_wr[wi >> 4])
                         bank_a[16*wi +: 16] <= sram_dout;
                     else
                         bank_b[16*wi +: 16] <= sram_dout;
@@ -140,6 +149,8 @@ module morph_dma_pingpong (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             bank_sel        <= 1'b0;
+            bank_sel_cfg    <= 64'd0;
+            bank_sel_wr     <= 4'd0;
             active_ctx      <= 2'd0;
             standby_ctx     <= 2'd0;
             running         <= 1'b0;
@@ -267,6 +278,8 @@ module morph_dma_pingpong (
                     morph_pending <= 1'b1;
                 end else if (morph_fired) begin
                     bank_sel      <= ~bank_sel;
+                    bank_sel_cfg  <= ~bank_sel_cfg;
+                    bank_sel_wr   <= ~bank_sel_wr;
                     active_ctx    <= standby_ctx;
                     standby_ctx   <= active_ctx;
                     morph_pending <= 1'b0;

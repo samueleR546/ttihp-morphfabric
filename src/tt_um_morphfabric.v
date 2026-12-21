@@ -85,6 +85,7 @@ module tt_um_morphfabric (
 
     wire [1:0]  uo_proto_out;
     wire [3:0]  uio_proto_out, uio_proto_oe;
+    wire [3:0]  dbg_uio_out, dbg_uio_oe;
 
     wire [7:0]  status_byte = {
         watchdog_fault, dma_busy, rx_fifo_empty, tx_fifo_full,
@@ -203,6 +204,8 @@ module tt_um_morphfabric (
         .uo_proto_out       (uo_proto_out),
         .uio_proto_out      (uio_proto_out),
         .uio_proto_oe       (uio_proto_oe),
+        .dbg_uio_out        (dbg_uio_out),
+        .dbg_uio_oe         (dbg_uio_oe),
         .trig_tx_shift_en   (trig_tx_shift_en),
         .trig_rx_shift_en   (trig_rx_shift_en),
         .trig_rx_sample_bit (trig_rx_sample_bit),
@@ -262,27 +265,40 @@ module tt_um_morphfabric (
     );
 
     // 6. Debug Nibble Mux (W[63][15:12]) -> uo_out[7:4]
-    reg [3:0] debug_nibble;
+    // Pre-mux early/registered signals separately from late fabric/output vectors
+    wire [3:0] dbg_sel = w63[15:12];
+    reg  [3:0] dbg_early;
     always @(*) begin
-        case (w63[15:12])
-            4'h0:    debug_nibble = {bank_sel, active_ctx, dma_busy};
-            4'h1:    debug_nibble = {pret1_hit, pret0_hit, pret0_half, running};
-            4'h2:    debug_nibble = {tx_fifo_empty, tx_fifo_full, rx_fifo_empty, rx_word_done};
-            4'h3:    debug_nibble = {crc_match, stuff_hit, tx_bit_out, morph_pending};
-            4'h4:    debug_nibble = l1_q[3:0];
-            4'h5:    debug_nibble = l1_q[7:4];
-            4'h6:    debug_nibble = l1_q[11:8];
-            4'h7:    debug_nibble = l0_out_bus[3:0];
-            4'h8:    debug_nibble = l0_out_bus[7:4];
-            4'h9:    debug_nibble = l0_out_bus[11:8];
-            4'hA:    debug_nibble = uio_proto_oe;
-            4'hB:    debug_nibble = uio_proto_out;
-            4'hC:    debug_nibble = ui_in_sync[3:0];
-            4'hD:    debug_nibble = ui_in_sync[7:4];
-            4'hE:    debug_nibble = uio_in_sync[3:0];
-            default: debug_nibble = 4'b0000;
+        case (dbg_sel)
+            4'h0:    dbg_early = {bank_sel, active_ctx, dma_busy};
+            4'h1:    dbg_early = {pret1_hit, pret0_hit, pret0_half, running};
+            4'h2:    dbg_early = {tx_fifo_empty, tx_fifo_full, rx_fifo_empty, rx_word_done};
+            4'h3:    dbg_early = {crc_match, stuff_hit, tx_bit_out, morph_pending};
+            4'h4:    dbg_early = l1_q[3:0];
+            4'h5:    dbg_early = l1_q[7:4];
+            4'h6:    dbg_early = l1_q[11:8];
+            4'hC:    dbg_early = ui_in_sync[3:0];
+            4'hD:    dbg_early = ui_in_sync[7:4];
+            4'hE:    dbg_early = uio_in_sync[3:0];
+            default: dbg_early = 4'b0000;
         endcase
     end
+
+    wire dbg_is_l0_0 = (dbg_sel == 4'h7);
+    wire dbg_is_l0_1 = (dbg_sel == 4'h8);
+    wire dbg_is_l0_2 = (dbg_sel == 4'h9);
+    wire dbg_is_oe   = (dbg_sel == 4'hA);
+    wire dbg_is_out  = (dbg_sel == 4'hB);
+    wire dbg_is_late = dbg_is_l0_0 | dbg_is_l0_1 | dbg_is_l0_2 | dbg_is_oe | dbg_is_out;
+
+    wire [3:0] dbg_late =
+        ({4{dbg_is_l0_0}} & l0_out_bus[3:0])  |
+        ({4{dbg_is_l0_1}} & l0_out_bus[7:4])  |
+        ({4{dbg_is_l0_2}} & l0_out_bus[11:8]) |
+        ({4{dbg_is_oe}}   & dbg_uio_oe)       |
+        ({4{dbg_is_out}}  & dbg_uio_out);
+
+    wire [3:0] debug_nibble = dbg_is_late ? dbg_late : dbg_early;
 
     // Top-level Tiny Tapeout pin routing
     assign uo_out[1:0]  = uo_proto_out;

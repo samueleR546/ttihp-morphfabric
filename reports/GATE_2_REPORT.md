@@ -224,3 +224,45 @@ sim/test_golden_protocols.py::test_compiled_i2c_open_drain_ack_nack_and_clock_st
 
 ============================= 26 passed in 11.18s ==============================
 ```
+
+---
+
+## 4. Revisione Timing-Closure Slow-Corner (`nom_slow_1p08V_125C`, `CLOCK_PERIOD: 20` ns)
+
+Dopo il primo run CI `gds` (`50685473329` su commit `56abf56`):
+- **`docs`**, **`test`**, **`LVS`**, **`Antenna`**, **`TrDRC`**, **`IllegalOverlap`**, **`IRDropReport`** (`0.212 mV` VPWR / `0.197 mV` VGND, `0.02%`), **`Hold`** (tutti i 3 corner), **`nom_fast`** (`98.23 MHz`) e **`nom_typ`** (`64.95 MHz`) sono risultati **TUTTI VERDI**.
+- Solo `Checker.SetupViolations` su `nom_slow_1p08V_125C` ha fallito (`829/829` path violati con **unico startpoint** `u_dma_pingpong.bank_sel` `_28512_/Q`, fanout `1.693` → catena lineare di 20 buffer da `8.603 ns`, `Setup WS = -6.730 ns` su `uo_out[7]`, `Reg-to-Reg WS = -4.248 ns` su `crc_reg[2]`).
+
+### Fix Applicati (100% bit-esatti e cycle-exact, `CLOCK_PERIOD: 20` invariato)
+1. **`src/morph_dma_pingpong.v`:** replicazione fisica `(* keep = "true" *) reg [63:0] bank_sel_cfg` + `reg [3:0] bank_sel_wr` con self-toggle (`~bank_sel_cfg`, `~bank_sel_wr`), preservando `64/64` + `4/4` FF distinti (`opt_merge` non li accorpa). Fanout max `bank_sel` ridotto da **`1.693` → `16..33`**.
+2. **`src/morph_periph.v`:** funzioni costanti Verilog-2005 (`presc_mask15`, `len_mask16`, `len_onehot16`, `crc_mask32`, `shift_poly_rev`), comparatore singolo `pret0_half` (`{pret0_cnt, 1'b1} > {1'b0, pret0_period}`), e pre-calcolo `next_crc_d0`/`next_crc_d1` fattorizzato rispetto al bit dati tardivo `crc_data_bit`.
+3. **`src/morph_fabric.v` & `src/tt_um_morphfabric.v`:** copie `dbg_uio_out`/`dbg_uio_oe` dedicate (nessun tap interno sulle porte `uio_out`/`uio_oe`) e pre-mux `dbg_early`/`dbg_late` su `uo_out[7:4]`.
+4. **`src/config.json` (solo righe 4–19; blocco SRAM/PDN/DO-NOT-CHANGE intatto):** `PL_TARGET_DENSITY_PCT: 48`, `PL_TIMING_DRIVEN: true`, `GRT_ADJUSTMENT: 0.2`, `MAX_FANOUT_CONSTRAINT: 20`, `DESIGN_REPAIR_MAX_SLEW_PCT: 30`, `DESIGN_REPAIR_MAX_CAP_PCT: 30`, `PL_RESIZER_SETUP_SLACK_MARGIN: 0.6`.
+
+### Ultime 20 Righe Grezze Verifica Locale Post-Fix
+
+#### `bash scripts/gate_check.sh --full`
+```text
+=== MorphFabric Verification (mode: --full, root: /mnt/c/Users/user/Desktop/janestreetcontest) ===
+[PASS] Check 1 — File Structure & Zero-Trust Hygiene
+[PASS] Check 2 — Verilator Strict Lint (-Wall, 0 warnings, Verilator 5.036 2025-04-27 rev v5.036)
+[PASS] Check 3 — Yosys Zero-Latch, Zero-Loop & Synthesis Check (0 SCCs, 0 latches, 11831 std cells + 1 SRAM macro, area=271409.3 um^2 (ihp-sg13cmos5l))
+[PASS] Check 4 — Tiny Tapeout Docs & Manifest Check
+[PASS] Check 5 — Local cocotb RTL Simulation (icarus + verilator +verilator+rand+reset+2)
+[PASS] Check 6a — Compiler Regression Tests (============================== 26 passed in 3.09s ==============================)
+[PASS] Check 6b — Golden Model Protocol Tests (============================= 26 passed in 10.28s ==============================)
+[PASS] Check 7 — Examples Bitstream Integrity (Verified 7x 64-word contexts, 4x 256-word SRAM images, and 4x SPI 0x01 bundles.)
+[PASS] Check 8 — Test-Lock Integrity (10 files verified)
+[PASS] Check 9 — Bit-Exact RTL vs Golden Model Lockstep (uart, spi, i2c, morph_demo)
+================================================================================
+[PASS] MorphFabric verification succeeded (--full)
+```
+
+#### Preservation & Max FF Fanout (`mf_opt_slow.json`)
+```text
+Total DFFs: 2759
+Distinct bank_sel_cfg FFs preserved: 64 / 64
+Distinct bank_sel_wr  FFs preserved: 4 / 4
+Top FF Q fanout: 61 (u_dma_pingpong.dma_pipe_idx1[4]); bank_sel_cfg[*] <= 33 (was 1382 direct + 311 inv)
+Buffered-cap slow-corner R2R (analyze_timing.py): 13.830 ns (46 lvl) -> 11.835 ns (35 lvl)
+```
