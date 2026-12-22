@@ -71,11 +71,16 @@ module tt_um_morphfabric (
     wire [15:0] w63 = active_cfg[63*16 +: 16];
 
     wire xor_src        = active_cfg[57*16 + 7];
-    wire [3:0] cfg_mreq_sel_b;
+    wire [3:0]  cfg_mreq_sel_b;
+    wire [4:0]  cfg_sync_bypass_rep;
+    wire [11:0] cfg_l1_ff_en_trig;
+    wire [3:0]  cfg_p1_sync_sel_a, cfg_p1_sync_sel_b;
+    wire [3:0]  cfg_p0_sync_sel_a, cfg_p0_sync_sel_b;
 
     // Fabric <-> Perimeter wires
-    wire [7:0]  ui_in_sync;
-    wire [3:0]  uio_in_sync;
+    wire [7:0]  ui_in_sync, ui_in_sync_a, ui_in_sync_b;
+    wire [3:0]  uio_in_sync, uio_in_sync_a, uio_in_sync_b;
+    wire [1:0]  uio_in_sync_mb;
     wire [11:0] l0_out_bus, l1_q;
     wire        pret0_hit, pret1_hit, pret0_half;
     wire        tx_bit_out, tx_fifo_empty, tx_fifo_full, rx_fifo_empty;
@@ -83,7 +88,8 @@ module tt_um_morphfabric (
     wire [31:0] crc_final;
 
     wire        trig_tx_shift_en, trig_rx_shift_en, trig_rx_sample_bit, trig_crc_step_en;
-    wire        trig_pret0_sync, trig_pret1_sync, trig_morph_req_a, trig_morph_req_b, trig_fifo_evt;
+    wire        trig_pret0_sync_a, trig_pret0_sync_b, trig_pret1_sync_a, trig_pret1_sync_b;
+    wire        trig_morph_req_a, trig_morph_req_b, trig_fifo_evt;
 
     wire [1:0]  uo_proto_out;
     wire [3:0]  uio_proto_out, uio_proto_oe;
@@ -133,10 +139,16 @@ module tt_um_morphfabric (
         .spi_load_run_ctx (spi_load_run_ctx),
         .spi_ctrl_req     (spi_ctrl_req),
         .spi_ctrl_val     (spi_ctrl_val),
-        .trig_morph_req_a (trig_morph_req_a),
-        .trig_morph_req_b (trig_morph_req_b),
-        .cfg_mreq_sel_b   (cfg_mreq_sel_b),
-        .pret0_hit        (pret0_hit),
+        .trig_morph_req_a    (trig_morph_req_a),
+        .trig_morph_req_b    (trig_morph_req_b),
+        .cfg_mreq_sel_b      (cfg_mreq_sel_b),
+        .cfg_sync_bypass_rep (cfg_sync_bypass_rep),
+        .cfg_l1_ff_en_trig   (cfg_l1_ff_en_trig),
+        .cfg_p1_sync_sel_a   (cfg_p1_sync_sel_a),
+        .cfg_p1_sync_sel_b   (cfg_p1_sync_sel_b),
+        .cfg_p0_sync_sel_a   (cfg_p0_sync_sel_a),
+        .cfg_p0_sync_sel_b   (cfg_p0_sync_sel_b),
+        .pret0_hit           (pret0_hit),
         .rx_word_done     (rx_word_done),
         .wd_halt_req      (wd_halt_req),
         .wd_safe_morph    (wd_safe_morph),
@@ -193,9 +205,17 @@ module tt_um_morphfabric (
         .watchdog_fault     (watchdog_fault),
         .cfg_fabric         (active_cfg[911:0]),
         .cfg_mreq_sel_b     (cfg_mreq_sel_b),
+        .cfg_l1_ff_en_trig  (cfg_l1_ff_en_trig),
+        .cfg_p1_sync_sel_a  (cfg_p1_sync_sel_a),
+        .cfg_p1_sync_sel_b  (cfg_p1_sync_sel_b),
+        .cfg_p0_sync_sel_a  (cfg_p0_sync_sel_a),
+        .cfg_p0_sync_sel_b  (cfg_p0_sync_sel_b),
         .xor_src            (xor_src),
-        .ui_in_sync         (ui_in_sync),
-        .uio_in_sync        (uio_in_sync),
+        .ui_in_sync_a       (ui_in_sync_a),
+        .ui_in_sync_b       (ui_in_sync_b),
+        .uio_in_sync_a      (uio_in_sync_a),
+        .uio_in_sync_b      (uio_in_sync_b),
+        .uio_in_sync_mb     (uio_in_sync_mb),
         .pret0_hit          (pret0_hit),
         .pret1_hit          (pret1_hit),
         .pret0_half         (pret0_half),
@@ -215,8 +235,10 @@ module tt_um_morphfabric (
         .trig_rx_shift_en   (trig_rx_shift_en),
         .trig_rx_sample_bit (trig_rx_sample_bit),
         .trig_crc_step_en   (trig_crc_step_en),
-        .trig_pret0_sync    (trig_pret0_sync),
-        .trig_pret1_sync    (trig_pret1_sync),
+        .trig_pret0_sync_a  (trig_pret0_sync_a),
+        .trig_pret0_sync_b  (trig_pret0_sync_b),
+        .trig_pret1_sync_a  (trig_pret1_sync_a),
+        .trig_pret1_sync_b  (trig_pret1_sync_b),
         .trig_morph_req_a   (trig_morph_req_a),
         .trig_morph_req_b   (trig_morph_req_b),
         .trig_fifo_evt      (trig_fifo_evt)
@@ -239,13 +261,16 @@ module tt_um_morphfabric (
         .w61                (w61),
         .w62                (w62),
         .w63                (w63[11:0]),
+        .cfg_sync_bypass_rep(cfg_sync_bypass_rep),
         .standby_w63        (standby_w63[5:0]),
         .trig_tx_shift_en   (trig_tx_shift_en),
         .trig_rx_shift_en   (trig_rx_shift_en),
         .trig_rx_sample_bit (trig_rx_sample_bit),
         .trig_crc_step_en   (trig_crc_step_en),
-        .trig_pret0_sync    (trig_pret0_sync),
-        .trig_pret1_sync    (trig_pret1_sync),
+        .trig_pret0_sync_a  (trig_pret0_sync_a),
+        .trig_pret0_sync_b  (trig_pret0_sync_b),
+        .trig_pret1_sync_a  (trig_pret1_sync_a),
+        .trig_pret1_sync_b  (trig_pret1_sync_b),
         .trig_fifo_evt      (trig_fifo_evt),
         .spi_tx_push        (spi_tx_push),
         .spi_tx_push_data   (spi_tx_push_data),
@@ -253,6 +278,11 @@ module tt_um_morphfabric (
         .rx_fifo_head       (rx_fifo_head),
         .ui_in_sync         (ui_in_sync),
         .uio_in_sync        (uio_in_sync),
+        .ui_in_sync_a       (ui_in_sync_a),
+        .ui_in_sync_b       (ui_in_sync_b),
+        .uio_in_sync_a      (uio_in_sync_a),
+        .uio_in_sync_b      (uio_in_sync_b),
+        .uio_in_sync_mb     (uio_in_sync_mb),
         .pret0_hit          (pret0_hit),
         .pret1_hit          (pret1_hit),
         .pret0_half         (pret0_half),
@@ -270,40 +300,37 @@ module tt_um_morphfabric (
     );
 
     // 6. Debug Nibble Mux (W[63][15:12]) -> uo_out[7:4]
-    // Pre-mux early/registered signals separately from late fabric/output vectors
+    // Isolate all 14 early/L0 cases behind a keep barrier -> 1 fast mux after dbg_uio_oe/out
     wire [3:0] dbg_sel = w63[15:12];
-    reg  [3:0] dbg_early;
+    reg  [3:0] dbg_base_r;
     always @(*) begin
         case (dbg_sel)
-            4'h0:    dbg_early = {bank_sel, active_ctx, dma_busy};
-            4'h1:    dbg_early = {pret1_hit, pret0_hit, pret0_half, running};
-            4'h2:    dbg_early = {tx_fifo_empty, tx_fifo_full, rx_fifo_empty, rx_word_done};
-            4'h3:    dbg_early = {crc_match, stuff_hit, tx_bit_out, morph_pending};
-            4'h4:    dbg_early = l1_q[3:0];
-            4'h5:    dbg_early = l1_q[7:4];
-            4'h6:    dbg_early = l1_q[11:8];
-            4'hC:    dbg_early = ui_in_sync[3:0];
-            4'hD:    dbg_early = ui_in_sync[7:4];
-            4'hE:    dbg_early = uio_in_sync[3:0];
-            default: dbg_early = 4'b0000;
+            4'h0:    dbg_base_r = {bank_sel, active_ctx, dma_busy};
+            4'h1:    dbg_base_r = {pret1_hit, pret0_hit, pret0_half, running};
+            4'h2:    dbg_base_r = {tx_fifo_empty, tx_fifo_full, rx_fifo_empty, rx_word_done};
+            4'h3:    dbg_base_r = {crc_match, stuff_hit, tx_bit_out, morph_pending};
+            4'h4:    dbg_base_r = l1_q[3:0];
+            4'h5:    dbg_base_r = l1_q[7:4];
+            4'h6:    dbg_base_r = l1_q[11:8];
+            4'h7:    dbg_base_r = l0_out_bus[3:0];
+            4'h8:    dbg_base_r = l0_out_bus[7:4];
+            4'h9:    dbg_base_r = l0_out_bus[11:8];
+            4'hC:    dbg_base_r = ui_in_sync[3:0];
+            4'hD:    dbg_base_r = ui_in_sync[7:4];
+            4'hE:    dbg_base_r = uio_in_sync[3:0];
+            default: dbg_base_r = 4'b0000;
         endcase
     end
+    (* keep = "true" *) wire [3:0] dbg_base_nibble = dbg_base_r;
 
-    wire dbg_is_l0_0 = (dbg_sel == 4'h7);
-    wire dbg_is_l0_1 = (dbg_sel == 4'h8);
-    wire dbg_is_l0_2 = (dbg_sel == 4'h9);
     wire dbg_is_oe   = (dbg_sel == 4'hA);
     wire dbg_is_out  = (dbg_sel == 4'hB);
-    wire dbg_is_late = dbg_is_l0_0 | dbg_is_l0_1 | dbg_is_l0_2 | dbg_is_oe | dbg_is_out;
+    wire dbg_is_base = ~(dbg_is_oe | dbg_is_out);
 
-    wire [3:0] dbg_late =
-        ({4{dbg_is_l0_0}} & l0_out_bus[3:0])  |
-        ({4{dbg_is_l0_1}} & l0_out_bus[7:4])  |
-        ({4{dbg_is_l0_2}} & l0_out_bus[11:8]) |
-        ({4{dbg_is_oe}}   & dbg_uio_oe)       |
+    wire [3:0] debug_nibble =
+        ({4{dbg_is_base}} & dbg_base_nibble) |
+        ({4{dbg_is_oe}}   & dbg_uio_oe)      |
         ({4{dbg_is_out}}  & dbg_uio_out);
-
-    wire [3:0] debug_nibble = dbg_is_late ? dbg_late : dbg_early;
 
     // Top-level Tiny Tapeout pin routing
     assign uo_out[1:0]  = uo_proto_out;

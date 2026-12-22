@@ -36,6 +36,7 @@ module morph_periph (
     input  wire [15:0] w61,
     input  wire [15:0] w62,
     input  wire [11:0] w63,
+    input  wire [4:0]  cfg_sync_bypass_rep,
     input  wire [5:0]  standby_w63,
 
     // Fabric trigger inputs
@@ -43,8 +44,10 @@ module morph_periph (
     input  wire        trig_rx_shift_en,
     input  wire        trig_rx_sample_bit,
     input  wire        trig_crc_step_en,
-    input  wire        trig_pret0_sync,
-    input  wire        trig_pret1_sync,
+    input  wire        trig_pret0_sync_a,
+    input  wire        trig_pret0_sync_b,
+    input  wire        trig_pret1_sync_a,
+    input  wire        trig_pret1_sync_b,
     input  wire        trig_fifo_evt,
 
     // Host SPI FIFO interface
@@ -56,6 +59,11 @@ module morph_periph (
     // Synchronized inputs & flags to Fabric / SPI / Top
     output wire [7:0]  ui_in_sync,
     output wire [3:0]  uio_in_sync,
+    output wire [7:0]  ui_in_sync_a,
+    output wire [7:0]  ui_in_sync_b,
+    output wire [3:0]  uio_in_sync_a,
+    output wire [3:0]  uio_in_sync_b,
+    output wire [1:0]  uio_in_sync_mb,
     output wire        pret0_hit,
     output wire        pret1_hit,
     output wire        pret0_half,
@@ -267,8 +275,13 @@ module morph_periph (
     reg [3:0] uio_ff1, uio_ff2;
     reg       prev_ui0, prev_uio0;
 
-    assign ui_in_sync  = sync_bypass[0] ? ui_in        : ui_ff2;
-    assign uio_in_sync = sync_bypass[1] ? uio_in_proto : uio_ff2;
+    assign ui_in_sync     = sync_bypass[0]         ? ui_in             : ui_ff2;
+    assign uio_in_sync    = sync_bypass[1]         ? uio_in_proto      : uio_ff2;
+    assign ui_in_sync_a   = cfg_sync_bypass_rep[0] ? ui_in             : ui_ff2;
+    assign uio_in_sync_a  = cfg_sync_bypass_rep[1] ? uio_in_proto      : uio_ff2;
+    assign ui_in_sync_b   = cfg_sync_bypass_rep[2] ? ui_in             : ui_ff2;
+    assign uio_in_sync_b  = cfg_sync_bypass_rep[3] ? uio_in_proto      : uio_ff2;
+    assign uio_in_sync_mb = cfg_sync_bypass_rep[4] ? uio_in_proto[1:0] : uio_ff2[1:0];
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -321,11 +334,42 @@ module morph_periph (
 
     // Watchdog expiry signals (PRET1 Mode 3, 1-cycle clamp)
     wire wd_expire = (~ctrl_soft_rst) & (~ctrl_wd_clr) & running &
-                     (p1_mode == 2'b11) & (~trig_pret1_sync) &
+                     (p1_mode == 2'b11) & (~trig_pret1_sync_a) &
                      p1_presc_tick & (pret1_cnt == pret1_period);
 
     assign wd_halt_req   = wd_expire & (p1_wd_action == 2'b10);
     assign wd_safe_morph = wd_expire & (p1_wd_action == 2'b11);
+
+    // Late-clear factoring with synthesis-preserved hold-buffer isolation barrier
+    wire p1_clr_early  = ctrl_soft_rst | ctrl_wd_clr | (p1_mode == 2'b00);
+    wire p1_hold_early = (~running) | ((p1_mode == 2'b10) & (~pret1_armed));
+    (* keep = "true" *) wire [14:0] p1_presc_notrig =
+        p1_clr_early  ? 15'd0 :
+        (p1_hold_early ? pret1_presc_cnt :
+                        (p1_presc_tick ? 15'd0 : (pret1_presc_cnt + 15'd1)));
+    (* keep = "true" *) wire [15:0] p1_cnt_notrig =
+        p1_clr_early  ? 16'd0 :
+        (p1_hold_early ? pret1_cnt :
+                        (p1_presc_tick ? ((pret1_cnt == pret1_period) ? 16'd0 : (pret1_cnt + 16'd1))
+                                       : pret1_cnt));
+    wire p1_can_sync   = (~p1_clr_early) & running & ((p1_mode != 2'b10) | (~pret1_armed));
+    wire p1_sync_clr_a = p1_can_sync & trig_pret1_sync_a;
+    wire p1_sync_clr_b = p1_can_sync & trig_pret1_sync_b;
+
+    wire p0_clr_early  = ctrl_soft_rst | (p0_mode == 2'b00) | (running & (p0_mode == 2'b11) & dpll_edge);
+    wire p0_hold_early = (~running) | ((p0_mode == 2'b10) & (~pret0_armed));
+    (* keep = "true" *) wire [14:0] p0_presc_notrig =
+        p0_clr_early  ? 15'd0 :
+        (p0_hold_early ? pret0_presc_cnt :
+                        (p0_presc_tick ? 15'd0 : (pret0_presc_cnt + 15'd1)));
+    (* keep = "true" *) wire [15:0] p0_cnt_notrig =
+        p0_clr_early  ? 16'd0 :
+        (p0_hold_early ? pret0_cnt :
+                        (p0_presc_tick ? ((pret0_cnt == pret0_period) ? 16'd0 : (pret0_cnt + 16'd1))
+                                       : pret0_cnt));
+    wire p0_can_sync   = (~ctrl_soft_rst) & (p0_mode != 2'b00) & running & ((p0_mode != 2'b10) | (~pret0_armed));
+    wire p0_sync_clr_a = p0_can_sync & trig_pret0_sync_a;
+    wire p0_sync_clr_b = p0_can_sync & trig_pret0_sync_b;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -336,132 +380,54 @@ module morph_periph (
             pret1_cnt       <= 16'd0;
             pret1_armed     <= 1'b0;
             watchdog_fault  <= 1'b0;
-        end else if (ctrl_soft_rst) begin
-            pret0_presc_cnt <= 15'd0;
-            pret0_cnt       <= 16'd0;
-            pret0_armed     <= 1'b0;
-            pret1_presc_cnt <= 15'd0;
-            pret1_cnt       <= 16'd0;
-            pret1_armed     <= 1'b0;
-            watchdog_fault  <= 1'b0;
         end else begin
-            // Watchdog fault latch & PRET1 update
-            if (ctrl_wd_clr) begin
-                watchdog_fault  <= 1'b0;
-                pret1_presc_cnt <= 15'd0;
-                pret1_cnt       <= 16'd0;
-                pret1_armed     <= 1'b0;
-            end else if (p1_mode == 2'b00) begin
-                pret1_presc_cnt <= 15'd0;
-                pret1_cnt       <= 16'd0;
-                pret1_armed     <= 1'b0;
-            end else if (running) begin
-                case (p1_mode)
-                    2'b01: begin // Periodic
-                        if (trig_pret1_sync) begin
-                            pret1_presc_cnt <= 15'd0;
-                            pret1_cnt       <= 16'd0;
-                        end else if (p1_presc_tick) begin
-                            pret1_presc_cnt <= 15'd0;
-                            pret1_cnt       <= (pret1_cnt == pret1_period) ? 16'd0 : (pret1_cnt + 16'd1);
-                        end else begin
-                            pret1_presc_cnt <= pret1_presc_cnt + 15'd1;
-                        end
-                    end
-                    2'b10: begin // One-shot / Deadline
-                        if (!pret1_armed) begin
-                            if (trig_pret1_sync) begin
-                                pret1_armed     <= 1'b1;
-                                pret1_presc_cnt <= 15'd0;
-                                pret1_cnt       <= 16'd0;
-                            end
-                        end else begin
-                            if (p1_presc_tick) begin
-                                pret1_presc_cnt <= 15'd0;
-                                if (pret1_cnt == pret1_period) begin
-                                    pret1_cnt   <= 16'd0;
-                                    pret1_armed <= 1'b0;
-                                end else begin
-                                    pret1_cnt <= pret1_cnt + 16'd1;
-                                end
-                            end else begin
-                                pret1_presc_cnt <= pret1_presc_cnt + 15'd1;
+            pret1_presc_cnt <= p1_sync_clr_a ? 15'd0 : p1_presc_notrig;
+            pret1_cnt       <= p1_sync_clr_b ? 16'd0 : p1_cnt_notrig;
+            pret0_presc_cnt <= p0_sync_clr_a ? 15'd0 : p0_presc_notrig;
+            pret0_cnt       <= p0_sync_clr_b ? 16'd0 : p0_cnt_notrig;
+
+            if (ctrl_soft_rst) begin
+                pret0_armed    <= 1'b0;
+                pret1_armed    <= 1'b0;
+                watchdog_fault <= 1'b0;
+            end else begin
+                // Watchdog fault latch & PRET1 armed update
+                if (ctrl_wd_clr) begin
+                    watchdog_fault <= 1'b0;
+                    pret1_armed    <= 1'b0;
+                end else if (p1_mode == 2'b00) begin
+                    pret1_armed <= 1'b0;
+                end else if (running) begin
+                    case (p1_mode)
+                        2'b10: begin // One-shot / Deadline
+                            if (!pret1_armed) begin
+                                if (trig_pret1_sync_a)
+                                    pret1_armed <= 1'b1;
+                            end else if (p1_presc_tick && (pret1_cnt == pret1_period)) begin
+                                pret1_armed <= 1'b0;
                             end
                         end
-                    end
-                    2'b11: begin // Hardware Watchdog
-                        if (trig_pret1_sync) begin
-                            pret1_presc_cnt <= 15'd0;
-                            pret1_cnt       <= 16'd0;
-                        end else if (p1_presc_tick) begin
-                            pret1_presc_cnt <= 15'd0;
-                            if (pret1_cnt == pret1_period) begin
-                                pret1_cnt <= 16'd0;
+                        2'b11: begin // Hardware Watchdog
+                            if (!trig_pret1_sync_a && p1_presc_tick && (pret1_cnt == pret1_period)) begin
                                 if (p1_wd_action != 2'b00)
                                     watchdog_fault <= 1'b1;
-                            end else begin
-                                pret1_cnt <= pret1_cnt + 16'd1;
                             end
-                        end else begin
-                            pret1_presc_cnt <= pret1_presc_cnt + 15'd1;
                         end
-                    end
-                    default: ;
-                endcase
-            end
+                        default: ;
+                    endcase
+                end
 
-            // PRET0 update
-            if (p0_mode == 2'b00) begin
-                pret0_presc_cnt <= 15'd0;
-                pret0_cnt       <= 16'd0;
-                pret0_armed     <= 1'b0;
-            end else if (running) begin
-                case (p0_mode)
-                    2'b01: begin // Periodic
-                        if (trig_pret0_sync) begin
-                            pret0_presc_cnt <= 15'd0;
-                            pret0_cnt       <= 16'd0;
-                        end else if (p0_presc_tick) begin
-                            pret0_presc_cnt <= 15'd0;
-                            pret0_cnt       <= (pret0_cnt == pret0_period) ? 16'd0 : (pret0_cnt + 16'd1);
-                        end else begin
-                            pret0_presc_cnt <= pret0_presc_cnt + 15'd1;
-                        end
+                // PRET0 armed update
+                if (p0_mode == 2'b00) begin
+                    pret0_armed <= 1'b0;
+                end else if (running && (p0_mode == 2'b10)) begin
+                    if (!pret0_armed) begin
+                        if (trig_pret0_sync_a)
+                            pret0_armed <= 1'b1;
+                    end else if (p0_presc_tick && (pret0_cnt == pret0_period)) begin
+                        pret0_armed <= 1'b0;
                     end
-                    2'b10: begin // One-shot / Deadline
-                        if (!pret0_armed) begin
-                            if (trig_pret0_sync) begin
-                                pret0_armed     <= 1'b1;
-                                pret0_presc_cnt <= 15'd0;
-                                pret0_cnt       <= 16'd0;
-                            end
-                        end else begin
-                            if (p0_presc_tick) begin
-                                pret0_presc_cnt <= 15'd0;
-                                if (pret0_cnt == pret0_period) begin
-                                    pret0_cnt   <= 16'd0;
-                                    pret0_armed <= 1'b0;
-                                end else begin
-                                    pret0_cnt <= pret0_cnt + 16'd1;
-                                end
-                            end else begin
-                                pret0_presc_cnt <= pret0_presc_cnt + 15'd1;
-                            end
-                        end
-                    end
-                    2'b11: begin // DPLL Edge-Synced Periodic
-                        if (dpll_edge || trig_pret0_sync) begin
-                            pret0_presc_cnt <= 15'd0;
-                            pret0_cnt       <= 16'd0;
-                        end else if (p0_presc_tick) begin
-                            pret0_presc_cnt <= 15'd0;
-                            pret0_cnt       <= (pret0_cnt == pret0_period) ? 16'd0 : (pret0_cnt + 16'd1);
-                        end else begin
-                            pret0_presc_cnt <= pret0_presc_cnt + 15'd1;
-                        end
-                    end
-                    default: ;
-                endcase
+                end
             end
         end
     end

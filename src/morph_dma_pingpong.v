@@ -33,6 +33,12 @@ module morph_dma_pingpong (
     input  wire          trig_morph_req_a,
     input  wire          trig_morph_req_b,
     output wire [3:0]    cfg_mreq_sel_b,
+    output wire [4:0]    cfg_sync_bypass_rep,
+    output wire [11:0]   cfg_l1_ff_en_trig,
+    output wire [3:0]    cfg_p1_sync_sel_a,
+    output wire [3:0]    cfg_p1_sync_sel_b,
+    output wire [3:0]    cfg_p0_sync_sel_a,
+    output wire [3:0]    cfg_p0_sync_sel_b,
     input  wire          pret0_hit,
     input  wire          rx_word_done,
     input  wire          wd_halt_req,
@@ -74,7 +80,8 @@ module morph_dma_pingpong (
     // Synthesis-preserved physical shadow-select replicas (low fanout)
     (* keep = "true" *) reg [63:0] bank_sel_cfg;
     (* keep = "true" *) reg [3:0]  bank_sel_wr;
-    (* keep = "true" *) reg [11:0] bank_sel_mfire;
+    (* keep = "true" *) reg [12:0] bank_sel_mfire;
+    (* keep = "true" *) reg [7:0]  bank_sel_aux;
 
     // Context tracking & DMA pipeline state
     reg [1:0] standby_ctx;
@@ -101,6 +108,16 @@ module morph_dma_pingpong (
     endgenerate
     assign standby_w63 = bank_sel_cfg[63] ? bank_a[63*16 +: 16] : bank_b[63*16 +: 16];
     assign cfg_mreq_sel_b = bank_sel_mfire[0] ? bank_b[56*16 + 8 +: 4] : bank_a[56*16 + 8 +: 4];
+
+    // Per-consumer unmergeable config slices driven by bank_sel_aux[0..7]
+    assign cfg_sync_bypass_rep[1:0] = bank_sel_aux[0] ? bank_b[63*16 + 10 +: 2] : bank_a[63*16 + 10 +: 2];
+    assign cfg_sync_bypass_rep[3:2] = bank_sel_aux[1] ? bank_b[63*16 + 10 +: 2] : bank_a[63*16 + 10 +: 2];
+    assign cfg_sync_bypass_rep[4]   = bank_sel_aux[2] ? bank_b[63*16 + 11]      : bank_a[63*16 + 11];
+    assign cfg_l1_ff_en_trig        = bank_sel_aux[3] ? bank_b[51*16 +: 12]     : bank_a[51*16 +: 12];
+    assign cfg_p1_sync_sel_a        = bank_sel_aux[4] ? bank_b[56*16 + 4 +: 4]  : bank_a[56*16 + 4 +: 4];
+    assign cfg_p1_sync_sel_b        = bank_sel_aux[5] ? bank_b[56*16 + 4 +: 4]  : bank_a[56*16 + 4 +: 4];
+    assign cfg_p0_sync_sel_a        = bank_sel_aux[6] ? bank_b[56*16 + 0 +: 4]  : bank_a[56*16 + 0 +: 4];
+    assign cfg_p0_sync_sel_b        = bank_sel_aux[7] ? bank_b[56*16 + 0 +: 4]  : bank_a[56*16 + 0 +: 4];
 
     // Extract W[57] Morph Control from active bank
     wire [15:0] w57           = active_cfg[57*16 +: 16];
@@ -134,14 +151,14 @@ module morph_dma_pingpong (
     wire morph_fire_req   = morph_can_fire & morph_req_gate;
     wire morph_fired      = morph_fire_base | (morph_fire_req & trig_morph_req_a);
 
-    // 12 structurally distinct, unmergeable morph_fired / morph_clr branches
-    // parameterized by physical bank_sel_mfire[g] replicas (max fanout <= 16 FFs)
-    wire [8:0] morph_fired_grp;
+    // 13 structurally distinct, unmergeable morph_fired / morph_clr branches
+    // parameterized by physical bank_sel_mfire[g] replicas (max fanout <= 17 FFs)
+    wire [9:0] morph_fired_grp;
     wire [2:0] morph_clr_grp;
 
     genvar gm;
     generate
-        for (gm = 0; gm < 12; gm = gm + 1) begin : g_mfire
+        for (gm = 0; gm < 13; gm = gm + 1) begin : g_mfire
             wire       trig_req_g   = (gm < 6) ? trig_morph_req_a : trig_morph_req_b;
             wire [2:0] w57_sel_g    = bank_sel_mfire[gm] ? bank_b[57*16 + 3 +: 3] : bank_a[57*16 + 3 +: 3];
             wire       tm_mode_g    = w57_sel_g[0];
@@ -155,13 +172,13 @@ module morph_dma_pingpong (
             wire fire_base_g  = morph_can_fire & early_trig_g;
             wire fire_req_g   = morph_can_fire & req_gate_g;
 
-            if (gm < 9) begin : g_fire_grp
+            if (gm < 10) begin : g_fire_grp
                 assign morph_fired_grp[gm] = fire_base_g | (fire_req_g & trig_req_g);
             end else begin : g_clr_grp
                 wire preserve_g = bank_sel_mfire[gm] ? bank_b[57*16 + 6] : bank_a[57*16 + 6];
                 wire clr_base_g = (~preserve_g) & fire_base_g;
                 wire clr_req_g  = (~preserve_g) & fire_req_g;
-                assign morph_clr_grp[gm - 9] = clr_base_g | (clr_req_g & trig_req_g);
+                assign morph_clr_grp[gm - 10] = clr_base_g | (clr_req_g & trig_req_g);
             end
         end
     endgenerate
@@ -182,15 +199,23 @@ module morph_dma_pingpong (
         end
     endgenerate
 
-    // Write-select & morph-fire replica registers (16 FFs on morph_fired_grp[8])
+    // Write-select & morph-fire replica registers (17 FFs on morph_fired_grp[8])
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             bank_sel_wr    <= 4'd0;
-            bank_sel_mfire <= 12'd0;
+            bank_sel_mfire <= 13'd0;
         end else if (morph_fired_grp[8]) begin
             bank_sel_wr    <= ~bank_sel_wr;
             bank_sel_mfire <= ~bank_sel_mfire;
         end
+    end
+
+    // Auxiliary consumer shadow-select replicas (8 FFs on morph_fired_grp[9])
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n)
+            bank_sel_aux <= 8'd0;
+        else if (morph_fired_grp[9])
+            bank_sel_aux <= ~bank_sel_aux;
     end
 
     // Factored one-hot write enable for standby shadow bank capture

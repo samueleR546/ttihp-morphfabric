@@ -314,3 +314,54 @@ bank_sel_cfg: 8 distinct en nets (sg13cmos5l_o21ai_1), TOTAL_fanout = 8 each (wa
 bank_sel_wr+mfire: 1 distinct en net (sg13cmos5l_o21ai_1), TOTAL_fanout = 16 (was 129)
 Shared 2-hop upstream (early FF-only): a21o_1 fo=11, nor2_1 fo=10
 ```
+
+---
+
+## 6. Revisione Timing-Closure 3 (`nom_slow_1p08V_125C`, Ultime 4 Violazioni `< 0.37 ns`)
+
+Dopo il terzo run CI `gds` (`50891993102` su commit `04884e7`):
+- **`docs`**, **`test`**, **`LVS`** (`0` errori), **`TrDRC`** (`0` errori), **`IllegalOverlap`** (`0`), **`IRDropReport`** (`0.220 mV` VPWR / `0.167 mV` VGND), **`Hold`** (`0` violazioni tutti i 3 corner), **`nom_fast`** (`121.36 MHz`, `0` violazioni), **`nom_typ`** (`80.13 MHz`, `0` violazioni), **`nom_slow` Reg-to-Reg** (`+4.701 ns`, `0` violazioni) e **tutte le `29` violazioni `bank_sel_cfg[*]`** (`29 -> 0`) sono **TUTTE VERDI**.
+- Solo **`4` violazioni setup** residue su `nom_slow_1p08V_125C` (`WNS = -0.365 ns`, `TNS = -1.211 ns`, `Fmax = 50.72 MHz`):
+  - `uio_in[0] -> u_periph.pret1_presc_cnt[11,3,14]/D` (`-0.365`, `-0.346`, `-0.338 ns`)
+  - `uio_in[0] -> uo_out[5]` (`-0.162 ns`)
+
+### Fix Applicati (Iterazione 3 di 5, `CLOCK_PERIOD: 20` invariato)
+1. **`src/morph_dma_pingpong.v`:** espanso `bank_sel_mfire[12:0]` (`13` FF + `4` `bank_sel_wr` = `17` FF su `morph_fired_grp[8]`) e aggiunto `(* keep = "true" *) reg [7:0] bank_sel_aux` (aggiornato su `morph_fired_grp[9]`, `8` FF) per esportare copie non accorpabili di `cfg_sync_bypass_rep[4:0]`, `cfg_l1_ff_en_trig[11:0]`, `cfg_p1_sync_sel_a/b[3:0]` e `cfg_p0_sync_sel_a/b[3:0]`.
+2. **`src/morph_fabric.v`:** diviso `GBUS` in `gbus_a` (`L0[0..5]`) e `gbus_b` (`L0[6..11]`) + `uio_in_sync_mb` per `MBUS[13:12]` (fanout `uio_in_sync[0]` sceso da `100` a `24/24/48`), separati `obus_io` e `obus_trig` (fanout `l1_out` `<= 11`), e sdoppiati `trig_pret0_sync_a/b` e `trig_pret1_sync_a/b`.
+3. **`src/morph_periph.v`:** fattorizzazione late-clear di `PRET0` e `PRET1` con barriere `(* keep = "true" *)` (`p1_presc_notrig`, `p1_cnt_notrig`, `p0_presc_notrig`, `p0_cnt_notrig`) per isolare i buffer di hold dal percorso critico tardivo `p1_sync_clr_a` (`fo=16`) e `p1_sync_clr_b` (`fo=17`).
+4. **`src/tt_um_morphfabric.v`:** cablaggio delle nuove porte e ristrutturazione del debug mux `uo_out[7:4]` con barriera `(* keep = "true" *) wire [3:0] dbg_base_nibble` (1 solo gate `nand2b_1` dopo `dbg_base_nibble[1..3]` verso `uo_out[5..7]`).
+5. **`src/config.json` (solo righe 9–16):** `DESIGN_REPAIR_MAX_SLEW_PCT: 45`, `DESIGN_REPAIR_MAX_CAP_PCT: 45`, `PL_RESIZER_SETUP_SLACK_MARGIN: 2.5` (nessuna chiave nuova; `CLOCK_PERIOD: 20` e blocco SRAM/PDN intatti).
+
+### Ultime 20 Righe Grezze Verifica Locale Post-Fix 3
+
+#### `bash scripts/gate_check.sh --full`
+```text
+=== MorphFabric Verification (mode: --full, root: /mnt/c/Users/user/Desktop/janestreetcontest) ===
+[PASS] Check 1 — File Structure & Zero-Trust Hygiene
+[PASS] Check 2 — Verilator Strict Lint (-Wall, 0 warnings, Verilator 5.036 2025-04-27 rev v5.036)
+[PASS] Check 3 — Yosys Zero-Latch, Zero-Loop & Synthesis Check (0 SCCs, 0 latches, 12079 std cells + 1 SRAM macro, area=274872.8 um^2 (ihp-sg13cmos5l))
+[PASS] Check 4 — Tiny Tapeout Docs & Manifest Check
+[PASS] Check 5 — Local cocotb RTL Simulation (icarus + verilator +verilator+rand+reset+2)
+[PASS] Check 6a — Compiler Regression Tests (============================== 26 passed in 3.45s ==============================)
+[PASS] Check 6b — Golden Model Protocol Tests (============================= 26 passed in 10.69s ==============================)
+[PASS] Check 7 — Examples Bitstream Integrity (Verified 7x 64-word contexts, 4x 256-word SRAM images, and 4x SPI 0x01 bundles.)
+[PASS] Check 8 — Test-Lock Integrity (10 files verified)
+[PASS] Check 9 — Bit-Exact RTL vs Golden Model Lockstep (uart, spi, i2c, morph_demo)
+================================================================================
+[PASS] MorphFabric verification succeeded (--full)
+```
+
+#### Preservation & Post-ABC Structural Check (`mf_opt3_slow.json`)
+```text
+Total cells: 12080 (stdcells approx 12079)
+Total DFFs:  2780
+bank_sel_cfg   FFs preserved: 64 / 64
+bank_sel_wr    FFs preserved: 4 / 4
+bank_sel_mfire FFs preserved: 13 / 13
+bank_sel_aux   FFs preserved: 8 / 8
+Keep barriers: p1_presc_notrig=15, p1_cnt_notrig=16, p0_presc_notrig=15, p0_cnt_notrig=16, dbg_base_nibble=4
+uio_in[0] bypass mux fanouts: 24 (gbus_a), 24 (gbus_b), 48 (mbus), 4 (u_periph/dbg)
+p1_sync_clr_a (bit=6540): fo=16 (< 20); p1_sync_clr_b (bit=6490): fo=17 (< 20)
+bank_sel_aux[4..7] Q fanouts: 9, 7, 7, 7 (all unmerged)
+uo_out[5..7]: 1x sg13cmos5l_nand2b_1 after dbg_base_nibble[1..3]
+```
